@@ -16,8 +16,18 @@ and when.
    `vicerpf mod loader` does it for you. So does the "Copy the mod loader here" button in the Changes panel of the
    window. The button shows while the loader is missing.
 
-The release workflow builds it with `cmake -S tools/modloader -B <dir> -A x64`, then
-`cmake --build <dir> --config Release`. It packs it next to `vicerpf.exe` in the Windows x64 zip, from 0.3.0 on.
+## Building and releases
+
+This repo was split out of [vicerpf](https://github.com/0x000NULL/vicerpf) on 2026-12-16, with its history. vicerpf
+0.3.0 to 0.3.4 shipped this loader next to `vicerpf.exe` in their Windows x64 zips.
+
+1. Build it: `cmake -S . -B build -A x64`, then `cmake --build build --config Release`.
+2. Check it without the game: `build\Release\harness.exe build\Release victory-image-test.dll` (also with
+   `larp-image-test.dll` and `darner-image-test.dll`). CI runs the same on every push.
+3. A release is a tag `vX.Y.Z`. The release workflow builds `vicerpf_mods.dll`, writes its SHA-256 to
+   `vicerpf_mods.dll.sha256`, and attests both files with GitHub's build provenance. Check a download with
+   `gh attestation verify vicerpf_mods.dll --repo 0x000NULL/vicerpf-modloader`.
+
 MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
 ## Which files get redirected
