@@ -129,10 +129,13 @@ Create2 g_create2 = nullptr;
 Read g_read = nullptr;
 using Close = BOOL(WINAPI*)(HANDLE);
 Close g_close = nullptr;
+using ReOpen = HANDLE(WINAPI*)(HANDLE, DWORD, DWORD, DWORD);
+ReOpen g_reopen = nullptr;
 
 // Handles of rebuilt files, for the read log: reads on them are logged (offset, length), so which
 // entries of a rebuilt archive the game read can be told afterwards (vicerpf ls -l gives the offsets).
-const int kMaxHandles = 64;
+// room for larp's DirectStorage, which reopens each rebuilt file for a pool of readers (ReOpenFile)
+const int kMaxHandles = 256;
 std::atomic<HANDLE> g_handles[kMaxHandles];
 const wchar_t* g_handleMod[kMaxHandles];
 std::atomic<int> g_nHandles{0};
@@ -171,6 +174,22 @@ LONG NTAPI hkRead(HANDLE h, HANDLE ev, void* apc, void* ctx, void* iosb, PVOID b
         break;
     }
     return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
+}
+
+// A handle reopened from one of a rebuilt file's (ReOpenFile: larp's DirectStorage gives each read a handle of its
+// own this way) is that file's too, so its reads are logged.
+HANDLE WINAPI hkReOpen(HANDLE orig, DWORD access, DWORD share, DWORD flags) {
+    HANDLE h = g_reopen(orig, access, share, flags);
+    if (h != INVALID_HANDLE_VALUE && h) {
+        int count = g_nHandles.load();
+        for (int i = 0; i < count; i++) {
+            if (g_handles[i].load() == orig) {
+                remember(h, g_handleMod[i]);
+                break;
+            }
+        }
+    }
+    return h;
 }
 
 // a closed handle's value is reused for other files: forget it
@@ -420,6 +439,7 @@ void hookFiles() {
         HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
         hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
+        hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
     }
 }
 

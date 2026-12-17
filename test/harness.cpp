@@ -111,6 +111,14 @@ int wmain(int argc, wchar_t** argv) {
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
     std::string g = first(open(L"gone.rpf"));
     ntRead(open(L"common.rpf"));
+    // a handle reopened from the rebuilt file's (larp's DirectStorage reads that way): its read is logged too
+    {
+        HANDLE h = open(L"common.rpf");
+        HANDLE r = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ, 0);
+        char b[4]; DWORD n = 0; OVERLAPPED ov{}; ov.Offset = 2;
+        ReadFile(r, b, 3, &n, &ov);
+        CloseHandle(r); CloseHandle(h);
+    }
     // full host paths (C:\...\game\common.rpf, \\?\C:\...\game\...): the loader knows the game folder from the original executable
     std::string ha, hs, hp;
     if (exe) {
@@ -121,8 +129,8 @@ int wmain(int argc, wchar_t** argv) {
     bool hostOk = !exe || (ha == "MOD" && hs == "STORE" && hp == "PACKSTORE");
     // the read log: each ReadFile of the rebuilt common.rpf once (not again for the NtReadFile under it), the NtReadFile read too
     std::wstring log = dir + sep + L"vicerpf_mods.log";
-    int whole = logLines(log, "common.rpf 0x0 +0xF"), straight = logLines(log, "common.rpf 0x1 +0x2");
-    bool readsOk = whole == (exe ? 3 : 2) && straight == 1;
+    int whole = logLines(log, "common.rpf 0x0 +0xF"), straight = logLines(log, "common.rpf 0x1 +0x2"), reopened = logLines(log, "common.rpf 0x2 +0x3");
+    bool readsOk = whole == (exe ? 3 : 2) && straight == 1 && reopened == 1;
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
@@ -130,7 +138,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
-    printf("; reads logged: %d whole (ReadFile), %d by NtReadFile", whole, straight);
+    printf("; reads logged: %d whole (ReadFile), %d by NtReadFile, %d through a reopened handle", whole, straight, reopened);
     printf("\n");
     return ok ? 0 : 1;
 }

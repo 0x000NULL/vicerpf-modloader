@@ -53,7 +53,8 @@ and `.ttpf` the game opens (the first 400).
 
 It also records every read of a rebuilt archive, with its offset and length (the first 200,000). It hooks
 `NtReadFile`, which `ReadFile` calls, so it sees larp's DirectStorage reads too: larp opens the files through the
-title's `CreateFileW` and reads them with `NtReadFile`. `vicerpf mod reads <game folder>` turns those into the
+title's `CreateFileW`, gives each read a handle of its own with `ReOpenFile` (hooked, so the new handle counts as
+the file's), and reads with `NtReadFile`. `vicerpf mod reads <game folder>` turns those into the
 entries the game read. It names the ones mods changed. It doesn't see VIctory's DirectStorage reads. VIctory serves
 those with `NtReadFile` on handles it reopens itself, and resources are read that way. To log them, run the game with `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`.
 That records every request: file, offset, source size, destination size, options, result. A zlib request has to end
