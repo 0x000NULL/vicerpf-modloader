@@ -23,6 +23,32 @@ static bool put(const std::wstring& path, const char* text) {
     return true;
 }
 
+// Two bytes at offset 1, read with NtReadFile itself, as Rust's seek_read does (larp's DirectStorage).
+static void ntRead(HANDLE h) {
+    using NtRead = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, void*, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+    auto nt = reinterpret_cast<NtRead>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile"));
+    char buf[2];
+    ULONG_PTR iosb[2] = {};
+    LARGE_INTEGER at{};
+    at.QuadPart = 1;
+    nt(h, nullptr, nullptr, nullptr, iosb, buf, 2, &at, nullptr);
+    CloseHandle(h);
+}
+
+// How many lines of the loader's log hold `text`.
+static int logLines(const std::wstring& log, const char* text) {
+    HANDLE h = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    std::string all;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(h, buf, sizeof buf, &n, nullptr) && n) all.append(buf, n);
+    CloseHandle(h);
+    int count = 0;
+    for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) count++;
+    return count;
+}
+
 static std::string first(HANDLE h) {
     char buf[16] = {};
     DWORD n = 0;
@@ -84,6 +110,7 @@ int wmain(int argc, wchar_t** argv) {
     std::string s = first(open((L"." + sep + store).c_str()));
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
     std::string g = first(open(L"gone.rpf"));
+    ntRead(open(L"common.rpf"));
     // full host paths (C:\...\game\common.rpf, \\?\C:\...\game\...): the loader knows the game folder from the original executable
     std::string ha, hs, hp;
     if (exe) {
@@ -92,13 +119,18 @@ int wmain(int argc, wchar_t** argv) {
         hp = first(open((gameDir + sep + L"pack" + sep + L"p" + sep + store).c_str()));
     }
     bool hostOk = !exe || (ha == "MOD" && hs == "STORE" && hp == "PACKSTORE");
+    // the read log: each ReadFile of the rebuilt common.rpf once (not again for the NtReadFile under it), the NtReadFile read too
+    std::wstring log = dir + sep + L"vicerpf_mods.log";
+    int whole = logLines(log, "common.rpf 0x0 +0xF"), straight = logLines(log, "common.rpf 0x1 +0x2");
+    bool readsOk = whole == (exe ? 3 : 2) && straight == 1;
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk;
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
+    printf("; reads logged: %d whole (ReadFile), %d by NtReadFile", whole, straight);
     printf("\n");
     return ok ? 0 : 1;
 }

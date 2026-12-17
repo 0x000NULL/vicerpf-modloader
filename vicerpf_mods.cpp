@@ -122,7 +122,8 @@ const wchar_t* modFor(const wchar_t* path, DWORD access) {
 
 using CreateW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 using Create2 = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, DWORD, void*);
-using Read = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+// NtReadFile: ReadFile ends in it, and so does Rust's seek_read (larp's DirectStorage), which never calls ReadFile
+using Read = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, void*, PVOID, ULONG, PLARGE_INTEGER, PULONG);
 CreateW g_createW = nullptr;
 Create2 g_create2 = nullptr;
 Read g_read = nullptr;
@@ -151,14 +152,15 @@ void remember(HANDLE h, const wchar_t* mod) {
     g_nHandles.store(count + 1);
 }
 
-BOOL WINAPI hkRead(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+LONG NTAPI hkRead(HANDLE h, HANDLE ev, void* apc, void* ctx, void* iosb, PVOID buf, ULONG n, PLARGE_INTEGER at, PULONG key) {
     int count = g_nHandles.load();
     for (int i = 0; i < count; i++) {
         if (g_handles[i].load() != h) continue;
         if (g_reads.fetch_add(1) < 200000) {
             unsigned long long off = 0;
-            if (ov) {
-                off = (static_cast<unsigned long long>(ov->OffsetHigh) << 32) | ov->Offset;
+            // a negative offset (FILE_USE_FILE_POINTER_POSITION) or none: the file's own position
+            if (at && at->QuadPart >= 0) {
+                off = static_cast<unsigned long long>(at->QuadPart);
             } else {
                 LARGE_INTEGER zero{}, pos{};
                 SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
@@ -168,7 +170,7 @@ BOOL WINAPI hkRead(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) 
         }
         break;
     }
-    return g_read(h, buf, n, got, ov);
+    return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
 }
 
 // a closed handle's value is reused for other files: forget it
@@ -413,10 +415,10 @@ void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
-    // VIctory reads archives (DirectStorage included) with ReadFile at explicit offsets
+    // every read of a rebuilt file, by ReadFile (VIctory, DirectStorage included) or straight through NtReadFile (larp)
     if (!g_mods.empty()) {
         HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
-        hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"ReadFile");
+        hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
     }
 }

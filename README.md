@@ -51,10 +51,11 @@ so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
 `mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`
 and `.ttpf` the game opens (the first 400).
 
-It also records every read of a rebuilt archive made through `ReadFile`, with its offset and length (the first
-200,000). `vicerpf mod reads <game folder>` turns those into the entries the game read. It names the ones mods
-changed. It doesn't see DirectStorage reads. VIctory serves those with `NtReadFile` on handles it reopens, and
-resources are read that way. To log them, run the game with `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`.
+It also records every read of a rebuilt archive, with its offset and length (the first 200,000). It hooks
+`NtReadFile`, which `ReadFile` calls, so it sees larp's DirectStorage reads too: larp opens the files through the
+title's `CreateFileW` and reads them with `NtReadFile`. `vicerpf mod reads <game folder>` turns those into the
+entries the game read. It names the ones mods changed. It doesn't see VIctory's DirectStorage reads. VIctory serves
+those with `NtReadFile` on handles it reopens itself, and resources are read that way. To log them, run the game with `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`.
 That records every request: file, offset, source size, destination size, options, result. A zlib request has to end
 inside its source bytes and fit the destination.
 
