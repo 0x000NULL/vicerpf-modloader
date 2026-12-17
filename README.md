@@ -83,6 +83,13 @@ Init on an assertion (`int3`). A rebuilt archive keeps the old signature, which 
 finds those bytes by pattern in the original executable. It changes `sete dl` to `xor dl,dl` in memory before the
 title starts. That means no archive's signature is checked while the loader is installed. Nothing on disk changes.
 
+Since v0.2.0 it leaves the check on when it can. vicerpf writes an archive in place when every change keeps its
+entry's size: the table of contents doesn't change, so the signature still holds. It lists those archives in
+`rpf\vicerpf-signed.txt`, each with its size and write time. When every rebuilt `.rpf` in the folder matches its
+line, the loader leaves the check alone and logs `signature check left on`. Otherwise it patches the check as
+before and logs which file needed it (not listed, or changed since). Texture stores carry no signature, so they
+don't count. `VICERPF_MODS_SIGNATURE=on` or `off` overrides it.
+
 ## What's been run
 
 All of this is Xbox 1.0.2.1 under VIctory.
@@ -130,7 +137,9 @@ DLL named `victory-image-test.dll`. What it checks:
 - the first one and the store have to read the rebuilt copies
 - the others have to read their own
 - `gone.rpf`, whose rebuilt copy is removed after the loader listed it, has to read the game's own
-- the stand-in's copy of the signature switch has to be patched
+- the stand-in's copy of the signature switch has to be patched; with `HARNESS_SIGNED=all`, which lists the
+  rebuilt archives in `rpf\vicerpf-signed.txt`, it has to be left as it is, and with `HARNESS_SIGNED=stale`
+  (a line with another size) patched again
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

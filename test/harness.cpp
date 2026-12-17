@@ -43,6 +43,26 @@ int wmain(int argc, wchar_t** argv) {
     put(dir + sep + L"game" + sep + L"pack" + sep + L"p" + sep + store, "PACKSTORE");
     put(dir + sep + L"rpf" + sep + L"gone.rpf", "GONE");
     put(dir + sep + L"game" + sep + L"gone.rpf", "GAMEGONE");
+    // HARNESS_SIGNED=all lists both rebuilt archives in rpf\vicerpf-signed.txt as written in place (the signature
+    // check stays on); =stale lists common.rpf with another size (it goes off, as with no list)
+    wchar_t mode[8] = {};
+    GetEnvironmentVariableW(L"HARNESS_SIGNED", mode, 8);
+    std::wstring list = dir + sep + L"rpf" + sep + L"vicerpf-signed.txt";
+    DeleteFileW(list.c_str());
+    if (mode[0]) {
+        std::string text;
+        for (const wchar_t* n : {L"common.rpf", L"gone.rpf"}) {
+            WIN32_FILE_ATTRIBUTE_DATA d;
+            GetFileAttributesExW((dir + sep + L"rpf" + sep + n).c_str(), GetFileExInfoStandard, &d);
+            unsigned long long t = (static_cast<unsigned long long>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+            unsigned long size = d.nFileSizeLow + (wcscmp(mode, L"stale") == 0 && n[0] == L'c' ? 1 : 0);
+            char line[128];
+            snprintf(line, sizeof line, "%S\t%lu\t%llu\n", n, size, t);
+            text += line;
+        }
+        put(list, text.c_str());
+    }
+    bool wantOff = wcscmp(mode, L"all") != 0;
     std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
     const wchar_t* exe = argc > 3 ? argv[3] : nullptr;
     if (exe && !CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to the original executable's path\n"); return 1; }
@@ -75,7 +95,7 @@ int wmain(int argc, wchar_t** argv) {
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched && hostOk;
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());

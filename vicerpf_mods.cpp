@@ -64,6 +64,8 @@ void findMods(const std::wstring& dir, const std::wstring& rel) {
         if (n == L"." || n == L"..") continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             findMods(dir + kSep + n, rel + kSep + n);
+        } else if (rel.empty() && lower(n) == L"vicerpf-signed.txt") {
+            continue;  // vicerpf's list of the files it wrote in place (allSigned), not a file of the game
         } else {
             g_mods.emplace_back(lower(rel + kSep + n), dir + kSep + n);
         }
@@ -422,6 +424,53 @@ void* hkEntry(void* a, void* b, void* c, void* d) {
 }
 
 // bound: the title's imports are bound already (a PC build), so the files are hooked now, not at its entry point.
+// Whether every rebuilt archive still carries a valid signature, so the game's check can stay on: vicerpf
+// lists the archives it wrote in place (same length, same table of contents) in rpf\vicerpf-signed.txt, one
+// `<path>\t<size>\t<write time as FILETIME>` a line. A rebuilt .rpf that is not listed, or whose size or write
+// time differs from its line (rebuilt again since), needs the switch. Texture stores carry no signature.
+// VICERPF_MODS_SIGNATURE=on or off overrides it.
+bool allSigned() {
+    wchar_t env[8] = {};
+    if (GetEnvironmentVariableW(L"VICERPF_MODS_SIGNATURE", env, 8)) {
+        bool on = lower(env) == L"on";
+        logf(L"VICERPF_MODS_SIGNATURE=%s: signature check %s", env, on ? L"left on" : L"turned off");
+        return on;
+    }
+    std::vector<std::pair<std::wstring, std::pair<unsigned long long, unsigned long long>>> listed;
+    if (FILE* f = _wfsopen((g_dir + kSep + L"rpf" + kSep + L"vicerpf-signed.txt").c_str(), L"rb", _SH_DENYNO)) {
+        char line[1024];
+        while (fgets(line, sizeof line, f)) {
+            char* t1 = strchr(line, '\t');
+            char* t2 = t1 ? strchr(t1 + 1, '\t') : nullptr;
+            if (!t2) continue;
+            std::wstring path(line, t1);  // vicerpf writes the paths in ASCII
+            listed.push_back({lower(std::wstring(1, kSep) + path), {_strtoui64(t1 + 1, nullptr, 10), _strtoui64(t2 + 1, nullptr, 10)}});
+        }
+        fclose(f);
+    }
+    size_t n = 0;
+    for (auto& m : g_mods) {
+        if (!endsWith(m.first, L".rpf")) continue;
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (!GetFileAttributesExW(m.second.c_str(), GetFileExInfoStandard, &d)) continue;
+        unsigned long long size = (static_cast<unsigned long long>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        unsigned long long time = (static_cast<unsigned long long>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+        bool match = false, named = false;
+        for (auto& l : listed) {
+            if (l.first != m.first) continue;
+            named = true;
+            match = l.second.first == size && l.second.second == time;
+        }
+        if (!match) {
+            logf(L"signature switch needed: %s is %s", m.first.c_str(), named ? L"listed in vicerpf-signed.txt, but changed since" : L"rebuilt, not written in place");
+            return false;
+        }
+        n++;
+    }
+    logf(L"signature check left on: every rebuilt archive (%zu) keeps its signature, as vicerpf-signed.txt says", n);
+    return true;
+}
+
 void install(uint8_t* base, bool bound = false) {
     g_base = base;
     logf(L"game image at %p", base);
@@ -430,7 +479,7 @@ void install(uint8_t* base, bool bound = false) {
         logf(L"no entry point found: nothing hooked");
         return;
     }
-    patchSignatureCheck(base);
+    if (!allSigned()) patchSignatureCheck(base);
     if (MH_Initialize() != MH_OK) {
         logf(L"MinHook did not start");
         return;
