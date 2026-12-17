@@ -90,6 +90,11 @@ line, the loader leaves the check alone and logs `signature check left on`. Othe
 before and logs which file needed it (not listed, or changed since). Texture stores carry no signature, so they
 don't count. `VICERPF_MODS_SIGNATURE=on` or `off` overrides it.
 
+When the check is already off (VIctory's `VICTORY_TITLE_PATCH` can patch the same bytes, and so can another
+loader), the log says so instead of reporting unexpected bytes. When ragetools' `or_loader.dll` is in the same
+folder, the log says so too: it serves the mods in the game's own `mods` folder, and where one of them changes a
+file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --game` names those files.
+
 ## What's been run
 
 All of this is Xbox 1.0.2.1 under VIctory.

@@ -368,6 +368,11 @@ void patchSignatureCheck(uint8_t* base) {
         return;
     }
     uint8_t* at = base + g_sigRva;
+    static const uint8_t xorDl[3] = {0x30, 0xD2, 0x90};  // xor dl,dl; nop
+    if (memcmp(at, kSigCheck, 5) == 0 && memcmp(at + 5, xorDl, 3) == 0) {
+        logf(L"archive signature check already off at %p (another patch did it: VICTORY_TITLE_PATCH, or another loader)", at);
+        return;
+    }
     if (memcmp(at, kSigCheck, sizeof kSigCheck) != 0) {
         logf(L"archive signature switch: unexpected bytes, not patched");
         return;
@@ -377,7 +382,6 @@ void patchSignatureCheck(uint8_t* base) {
         logf(L"archive signature switch: VirtualProtect failed (%lu)", GetLastError());
         return;
     }
-    static const uint8_t xorDl[3] = {0x30, 0xD2, 0x90};  // xor dl,dl; nop
     memcpy(at + 5, xorDl, 3);
     VirtualProtect(at + 5, 3, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at + 5, 3);
@@ -546,6 +550,24 @@ VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
 
 }  // namespace
 
+// Who else changes what the game reads, said once at the start: ragetools' or_loader.dll beside this one
+// serves the files of the mods in the game's own mods folder through the game's file functions, so where both
+// change one entry the game reads or_loader's (`vicerpf mod list --game` names those entries); VIctory's
+// VICTORY_TITLE_PATCH patches the title's code, the signature switch perhaps among it.
+void otherLoaders() {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g_dir + kSep + L"*.dll").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (lower(fd.cFileName) == L"or_loader.dll")
+                logf(L"or_loader.dll is here too: it serves the mods in the game's own mods folder, and where one of them changes a file a rebuilt archive here holds, the game reads or_loader's (`vicerpf mod list --game` names them)");
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    wchar_t patch[512];
+    if (GetEnvironmentVariableW(L"VICTORY_TITLE_PATCH", patch, 512)) logf(L"VICTORY_TITLE_PATCH=%s: VIctory patches the title's code too", patch);
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(inst);
@@ -557,6 +579,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     findMods(g_dir + kSep + L"rpf", L"");
     logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
+    otherLoaders();
     // A PC build: the title is this process's own exe, mapped and bound before any mod loads (an ASI loader's
     // proxy DLL loads this one before the entry point runs). shortcut: untested until a PC build exists.
     auto exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
