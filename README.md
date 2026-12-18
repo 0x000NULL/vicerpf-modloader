@@ -2,7 +2,7 @@
 
 A mod for every Xbox layer. It makes GTA VI open rebuilt archives in place of its own, so mods don't need any change
 to the game install. It works under VIctory and its forks (foxhound for example), darner, and larp and its forks
-(VODKA, GIMZZY's and Nerr). ViceHook's
+(VODKA, GIMZZY's, Nerr and larp-more-better). ViceHook's
 [docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md) has which layers it was run under,
 and when.
 
@@ -132,6 +132,14 @@ is the one the title imports. A layer that renames the copy is still found. The 
 CodeView record, `game_<platform>_master.pdb`. On a PC build the title is the process's own exe and is bound before
 any mod loads, so it hooks right away. That hasn't been tried, since there's no PC build.
 
+larp-more-better maps the title before it loads mods, so its notification has come and gone by the time the loader
+loads. So the loader also looks for the title among the modules already loaded (64 MB or more, and the CodeView record
+or a layer's image name) and installs from there, the entry point hook included. larp-more-better's DirectStorage
+also opens the archives itself, through Windows' `CreateFileW` and not the one the title imports: with the title's
+hook alone it read the original archive at the rebuilt one's offsets, a zlib chunk failed and the title stopped on an
+assertion. So for a layer found this way, Windows' `CreateFileW` (kernelbase) is hooked too and redirects the same
+paths. Layers found by the notification keep the title's hook only.
+
 ## The archive signature
 
 Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is set (`mov al,[rdx+8]; test al,1;
@@ -162,6 +170,13 @@ All of this is Xbox 1.0.2.1 under VIctory.
   DirectStorage requests, and none failed. The game read the rebuilt text table, PSIN file and texture dictionaries,
   and drew a texture that was edited while it ran. [Mods](../../docs/REFERENCE.md#mods) has the details and what
   wasn't shown.
+- 2026-12-18, larp-more-better v0.6.3 Universal (`bin\larp.exe` run directly, as its launcher does), with a
+  story000.rpf rebuilt by `mod install` of one mod (two PSIN files changed in nested archives: the item catalog and the
+  real-estate data). Before this change the log stopped at `loader notification: registered` and the game read its own
+  archive. With the already-loaded check only, the title's opens were redirected but larp-more-better's DirectStorage
+  read the original archive and the title stopped on an assertion (`dstorage: request failed: zlib ... story000.rpf`).
+  With both, the game reached the world, stood for 90 s and closed with Alt+F4: no failed request, and the read log
+  shows the two changed nested archives read from the rebuilt copy (50 and 95 reads).
 - A fourth launch, on archives rebuilt by `mod install` of two mods, stayed on the start screen because the screen
   was locked. It had 9,767 requests and none failed, and both mods' texts and the edited PSIN values were in the
   game's memory.
