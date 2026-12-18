@@ -799,6 +799,7 @@ struct StreamFile {
     std::string path8;
     uint32_t handle = 0, type = 0xFF, hash = 0;
     uint64_t hash64 = 0;  // the 64-bit key of its name: what archives give models (their 32-bit hash is 0 there)
+    uint32_t index = 0;   // the streaming index the game gave it when it last registered it
     bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one)
 };
 // When the game last registered a file of each type (GetTickCount64): a loose file with no file of its name in the
@@ -887,10 +888,10 @@ void streamPrepare() {
             logf(L"stream %s: the raw streamer refused it", f.file.c_str());
             continue;
         }
-        f.handle = g_rawId << 16 | entry;
-        f.type = vcall<uint32_t>(raw, kFileType, f.handle);
-        f.hash = vcall<uint32_t>(raw, kHash32, f.handle);
-        f.hash64 = vcall<uint64_t>(raw, kHash64, f.handle);
+        const uint32_t handle = g_rawId << 16 | entry, type = vcall<uint32_t>(raw, kFileType, handle), hash = vcall<uint32_t>(raw, kHash32, handle);
+        const uint64_t hash64 = vcall<uint64_t>(raw, kHash64, handle);
+        std::lock_guard<std::mutex> lock(g_streamLock);  // vicerpf_stream_files may read them from another thread
+        f.handle = handle, f.type = type, f.hash = hash, f.hash64 = hash64;
         f.ready = true;
         logf(L"stream %s: type %u, hash %08X, key %016llX, handle %08X", f.file.c_str(), f.type, f.hash, f.hash64, f.handle);
     }
@@ -899,6 +900,7 @@ void streamPrepare() {
 uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     std::call_once(g_streamOnce, streamPrepare);
     uint32_t type = 0xFF;
+    StreamFile* swapped = nullptr;  // the loose file registered in the archive file's place
     if (handle >> 16 != g_rawId) {
         if (void* coll = g_collection(*g_registry, handle)) {
             type = vcall<uint32_t>(coll, kFileType, handle);
@@ -914,6 +916,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                     if (f.added) logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
                     f.stock = true;
                     handle = f.handle;
+                    swapped = &f;
                     break;
                 }
             }
@@ -922,6 +925,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     uint32_t* r = g_register(out, handle);
     if (type != 0xFF) {
         std::lock_guard<std::mutex> lock(g_streamLock);
+        if (swapped && r) swapped->index = *r;
         const ULONGLONG now = GetTickCount64();
         for (auto& f : g_stream) {
             if (!f.ready || f.added || f.stock) continue;
@@ -930,11 +934,44 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
             f.added = true;
             uint32_t index = 0;
             g_register(&index, f.handle);
+            f.index = index;
             logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
         }
         g_lastOfType[type] = now;
     }
     return r;
+}
+
+// The loose streamed files the game registered, for plugins (ViceHook lists the clip dictionaries, type 67): the layout is
+// in the README, "For plugins". Fills up to `max` of them into `out` and returns how many there are; max 0 counts them.
+struct vicerpf_stream_file {
+    char name[256];  // the file name without folder or extension, UTF-8, 0-ended (cut at 255 bytes)
+    uint32_t hash;   // the game's 32-bit hash of the name (0 for a model: the game keys those by `key`)
+    uint32_t type;   // the game's streaming type: 67 a clip dictionary
+    uint64_t key;    // the game's 64-bit key of the name
+    uint32_t index;  // the streaming index the game reads it by
+    uint32_t flags;  // 1: replaced a game file of its name, 2: added as new (both: added, then a game file of its name came)
+};
+static_assert(sizeof(vicerpf_stream_file) == 280, "the layout plugins check");
+
+extern "C" __declspec(dllexport) uint32_t vicerpf_stream_files(vicerpf_stream_file* out, uint32_t max) {
+    std::lock_guard<std::mutex> lock(g_streamLock);
+    uint32_t n = 0;
+    for (auto& f : g_stream) {
+        if (!f.ready || !(f.stock || f.added)) continue;
+        if (out && n < max) {
+            vicerpf_stream_file& o = out[n];
+            memset(&o, 0, sizeof o);
+            std::wstring stem = f.file.substr(f.file.find_last_of(kSep) + 1);
+            stem = stem.substr(0, stem.find_last_of(L'.'));
+            const std::string name = utf8(stem);
+            memcpy(o.name, name.data(), std::min<size_t>(name.size(), sizeof o.name - 1));
+            o.hash = f.hash, o.type = f.type, o.key = f.hash64, o.index = f.index;
+            o.flags = (f.stock ? 1u : 0u) | (f.added ? 2u : 0u);
+        }
+        n++;
+    }
+    return n;
 }
 
 // Finds RegisterStreamingFile, the collections' registry and lookup, and the raw streamer, and hooks the first. Only

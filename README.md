@@ -101,6 +101,29 @@ These are read once, at start. When two mods have a file of the same name, the f
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
 and a new prop, a model and its archetype added loose, spawned under its own name.
 
+## For plugins
+
+`vicerpf_mods.dll` exports the loose streamed files the game registered, so a plugin can list them. ViceHook uses it
+to list the custom clip dictionaries (type 67). Get it with `GetProcAddress(GetModuleHandleW(L"vicerpf_mods.dll"),
+"vicerpf_stream_files")`. A loader older than this export gives null.
+
+```c
+struct vicerpf_stream_file {  // 280 bytes, x64
+    char     name[256];  // offset 0: the file name without folder or extension, UTF-8, 0-ended (cut at 255 bytes)
+    uint32_t hash;       // 256: the game's 32-bit hash of the name (0 for a model: the game keys those by key)
+    uint32_t type;       // 260: the game's streaming type (67 a clip dictionary)
+    uint64_t key;        // 264: the game's 64-bit key of the name
+    uint32_t index;      // 272: the streaming index the game reads it by
+    uint32_t flags;      // 276: 1 it replaced a game file of its name, 2 it was added as new (3: added, then a game file of its name came)
+};
+uint32_t vicerpf_stream_files(struct vicerpf_stream_file* out, uint32_t max);
+```
+
+It fills up to `max` records into `out` and returns how many files there are, so `max` 0 counts them. It can be
+called from any thread at any time. It lists only files the game has registered, so it gives 0 before that. A file
+refused at start, or one still waiting to be added, isn't listed. Check the size is 280 before you read records, and
+refuse a loader with another layout.
+
 ## The log
 
 `mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`
@@ -202,6 +225,8 @@ DLL named `victory-image-test.dll`. What it checks:
 - the stand-in's copy of the signature switch has to be patched; with `HARNESS_SIGNED=all`, which lists the
   rebuilt archives in `rpf\vicerpf-signed.txt`, it has to be left as it is, and with `HARNESS_SIGNED=stale`
   (a line with another size) patched again
+- with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
+  type, key and index, and keep to `max`
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

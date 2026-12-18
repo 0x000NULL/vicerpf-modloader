@@ -216,6 +216,27 @@ int wmain(int argc, wchar_t** argv) {
         registered = registerArchive();
     }
     const char* wantRegistered = stream ? "raw:prop_a raw:prop_new arc:prop_b arc:tex_c " : "arc:prop_a arc:prop_b arc:tex_c ";
+    // vicerpf_stream_files (the README's "For plugins"): the two files the game registered, prop_a replacing the archive's
+    // and prop_new added, both models (the stand-in's type 5); not the refused one or the second mod's prop_a. max is kept.
+    struct StreamFile { char name[256]; uint32_t hash, type; uint64_t key; uint32_t index, flags; };
+    static_assert(sizeof(StreamFile) == 280, "the README's layout");
+    using StreamFiles = uint32_t (*)(StreamFile*, uint32_t);
+    auto listFiles = reinterpret_cast<StreamFiles>(GetProcAddress(GetModuleHandleW(L"vicerpf_mods.dll"), "vicerpf_stream_files"));
+    bool listOk = listFiles != nullptr;
+    std::string listed;
+    if (listOk) {
+        StreamFile got[3];
+        memset(got, 0xAB, sizeof got);
+        const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 3);
+        listOk = count == (stream ? 2u : 0u) && one == count && all == count && static_cast<unsigned char>(got[2].name[0]) == 0xAB;
+        for (uint32_t i = 0; i < all && i < 3; i++) {
+            const StreamFile& f = got[i];
+            listed += std::string(f.name) + ":" + std::to_string(f.flags) + " ";
+            const uint32_t want = strcmp(f.name, "prop_a") == 0 ? 1u : strcmp(f.name, "prop_new") == 0 ? 2u : 0u;
+            listOk = listOk && want && f.flags == want && f.type == 5 && f.key && f.index;
+        }
+        listOk = listOk && (!stream || got[0].index != got[1].index);
+    }
     const bool firstOk = !stream || firstPass == "raw:prop_a arc:prop_b arc:tex_c ";
     char rl[16] = "", rv[16] = "";
     if (rescan) {
@@ -264,7 +285,7 @@ int wmain(int argc, wchar_t** argv) {
               (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk;
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
@@ -272,7 +293,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("; loose (%S): common:/data/version.txt read %s, in other case %s, platform:/ %s, a file no mod has %s, a write %s, update:/ %s, third.rpf %s",
            loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
     if (rescan) printf("; after a rescan: a new file read %s, a removed one read %s", rl, rv);
-    printf("; streaming registered: %s", registered.c_str());
+    printf("; streaming registered: %s; vicerpf_stream_files %s: %s", registered.c_str(), listOk ? "right" : "WRONG", listed.c_str());
     printf("\n");
     return ok ? 0 : 1;
 }
