@@ -204,8 +204,19 @@ int wmain(int argc, wchar_t** argv) {
     readV("update:/data/version.txt", true, lu);
     // a rescan: a file added and one taken out while the game runs, read again once the loader saw the change
     using RegisterArchive = const char* (*)();
-    std::string registered = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "registerArchive"))();
+    auto registerArchive = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "registerArchive"));
+    std::string registered = registerArchive();
+    // a loose file with no game file of its name is added only once its type has gone quiet for 2 s, so the first
+    // pass replaces prop_a (by its 64-bit key: an archive's models have no 32-bit hash) and adds nothing; the
+    // second, after the pause, adds prop_new
+    std::string firstPass;
+    if (stream) {
+        firstPass = registered;
+        Sleep(2200);
+        registered = registerArchive();
+    }
     const char* wantRegistered = stream ? "raw:prop_a raw:prop_new arc:prop_b arc:tex_c " : "arc:prop_a arc:prop_b arc:tex_c ";
+    const bool firstOk = !stream || firstPass == "raw:prop_a arc:prop_b arc:tex_c ";
     char rl[16] = "", rv[16] = "";
     if (rescan) {
         put(late, "LATE");
@@ -249,7 +260,7 @@ int wmain(int argc, wchar_t** argv) {
     } else {
         looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
     }
-    looseOk = looseOk && registered == wantRegistered &&
+    looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));

@@ -24,6 +24,7 @@
 #include <cwctype>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -791,14 +792,20 @@ const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48,
                                  0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
                                  0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D};
 // a collection's virtual functions (fiCollection), by vtable offset
-constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kFileType = 0x2C0 / 8, kCollectionId = 0x3D0 / 8;
+constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kCollectionId = 0x3D0 / 8;
 
 struct StreamFile {
     std::wstring file;
     std::string path8;
     uint32_t handle = 0, type = 0xFF, hash = 0;
+    uint64_t hash64 = 0;  // the 64-bit key of its name: what archives give models (their 32-bit hash is 0 there)
     bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one)
 };
+// When the game last registered a file of each type (GetTickCount64): a loose file with no file of its name in the
+// game is added once its type has had none for kQuietMs, so a game file that comes later in the same burst is
+// replaced, never doubled. In 1.0.2.1 the models' 163,000 registrations come in one burst at start.
+std::map<uint32_t, ULONGLONG> g_lastOfType;
+constexpr ULONGLONG kQuietMs = 2000;
 std::vector<StreamFile> g_stream;
 using RegisterFn = uint32_t* (*)(uint32_t*, uint32_t);
 using CollectionFn = void* (*)(void*, uint32_t);
@@ -883,8 +890,9 @@ void streamPrepare() {
         f.handle = g_rawId << 16 | entry;
         f.type = vcall<uint32_t>(raw, kFileType, f.handle);
         f.hash = vcall<uint32_t>(raw, kHash32, f.handle);
+        f.hash64 = vcall<uint64_t>(raw, kHash64, f.handle);
         f.ready = true;
-        logf(L"stream %s: type %u, hash %08X, handle %08X", f.file.c_str(), f.type, f.hash, f.handle);
+        logf(L"stream %s: type %u, hash %08X, key %016llX, handle %08X", f.file.c_str(), f.type, f.hash, f.hash64, f.handle);
     }
 }
 
@@ -894,27 +902,37 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     if (handle >> 16 != g_rawId) {
         if (void* coll = g_collection(*g_registry, handle)) {
             type = vcall<uint32_t>(coll, kFileType, handle);
-            const uint32_t hash = vcall<uint32_t>(coll, kHash32, handle);
             std::lock_guard<std::mutex> lock(g_streamLock);
-            for (auto& f : g_stream) {
-                if (!f.ready || f.type != type || f.hash != hash) continue;
-                if (!f.stock) logf(L"stream %s: replaces the game's (archive handle %08X)", f.file.c_str(), handle);
-                f.stock = true;
-                handle = f.handle;
-                break;
+            bool ours = false;
+            for (auto& f : g_stream) ours = ours || (f.ready && f.type == type);
+            if (ours) {  // the hashes only for a type a loose file has: the models alone are 163,000 calls
+                const uint32_t hash = vcall<uint32_t>(coll, kHash32, handle);
+                const uint64_t hash64 = vcall<uint64_t>(coll, kHash64, handle);
+                for (auto& f : g_stream) {
+                    if (!f.ready || f.type != type || !((hash && f.hash == hash) || (hash64 && f.hash64 == hash64))) continue;
+                    if (!f.stock) logf(L"stream %s: replaces the game's (archive handle %08X)", f.file.c_str(), handle);
+                    if (f.added) logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
+                    f.stock = true;
+                    handle = f.handle;
+                    break;
+                }
             }
         }
     }
     uint32_t* r = g_register(out, handle);
     if (type != 0xFF) {
         std::lock_guard<std::mutex> lock(g_streamLock);
+        const ULONGLONG now = GetTickCount64();
         for (auto& f : g_stream) {
-            if (!f.ready || f.added || f.stock || f.type != type) continue;
+            if (!f.ready || f.added || f.stock) continue;
+            auto last = g_lastOfType.find(f.type);
+            if (last == g_lastOfType.end() || now - last->second < kQuietMs) continue;
             f.added = true;
             uint32_t index = 0;
             g_register(&index, f.handle);
             logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
         }
+        g_lastOfType[type] = now;
     }
     return r;
 }

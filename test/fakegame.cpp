@@ -120,9 +120,12 @@ extern "C" uint64_t collEntryIndex(FakeCollection*, const char* path) {
     g_rawFiles.push_back(path);
     return g_rawFiles.size() - 1;
 }
+// As in the game: an archive gives its models (.zdr) no 32-bit hash, only the 64-bit key of the name
 extern "C" uint32_t collHash32(FakeCollection* c, uint32_t handle) {
+    const std::string f = fileOf(c, handle);
+    if (c == &g_archive && f.size() > 4 && f.compare(f.size() - 4, 4, ".zdr") == 0) return 0;
     uint32_t h = 0;
-    for (char ch : stemOf(fileOf(c, handle))) {
+    for (char ch : stemOf(f)) {
         h += static_cast<uint8_t>(tolower(static_cast<uint8_t>(ch)));
         h += h << 10;
         h ^= h >> 6;
@@ -130,6 +133,11 @@ extern "C" uint32_t collHash32(FakeCollection* c, uint32_t handle) {
     h += h << 3;
     h ^= h >> 11;
     return h + (h << 15);
+}
+extern "C" uint64_t collHash64(FakeCollection* c, uint32_t handle) {  // FNV-1a of the lower-case stem: any key will do
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (char ch : stemOf(fileOf(c, handle))) h = (h ^ static_cast<uint8_t>(tolower(static_cast<uint8_t>(ch)))) * 0x100000001B3ull;
+    return h;
 }
 extern "C" uint32_t collType(FakeCollection* c, uint32_t handle) {
     std::string f = fileOf(c, handle);
@@ -196,6 +204,7 @@ static void fill() {
     memcpy(b + code::RAWPTR, &raw, 8);
     g_collectionVt[0x2A8 / 8] = reinterpret_cast<void*>(&collEntryIndex);
     g_collectionVt[0x2B0 / 8] = reinterpret_cast<void*>(&collHash32);
+    g_collectionVt[0x2B8 / 8] = reinterpret_cast<void*>(&collHash64);
     g_collectionVt[0x2C0 / 8] = reinterpret_cast<void*>(&collType);
     g_collectionVt[0x3D0 / 8] = reinterpret_cast<void*>(&collId);
     VirtualProtect(b, sizeof g_code, old, &old);
