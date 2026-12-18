@@ -657,10 +657,43 @@ void* looseDevice(const char* path) {
     return &it->second->dev;
 }
 
+// The device's own name (GetDebugName, slot 62: an archive's name for a packfile), or null.
+const char* deviceName(void* d) {
+#ifdef _MSC_VER
+    __try {
+        return reinterpret_cast<const char* (*)(void*)>((*static_cast<void***>(d))[62])(d);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+#else
+    return nullptr;
+#endif
+}
+
+// Each mount the game asks for, the first time, with the device that holds it: which archive common:/ is, so a mod's
+// files can be told apart by mount (the first 64).
+char g_mountSeen[64][16];
+int g_mountCount = 0;
+void noteMount(const char* path, void* d) {
+    size_t n = 0;
+    while (n < 15 && path[n] && path[n] != ':') n++;
+    if (path[n] != ':' || n < 2) return;  // no mount, or a drive letter
+    std::lock_guard<std::mutex> lock(g_vtableLock);
+    for (int i = 0; i < g_mountCount; i++)
+        if (strncmp(g_mountSeen[i], path, n) == 0 && !g_mountSeen[i][n]) return;
+    if (g_mountCount >= 64) return;
+    memcpy(g_mountSeen[g_mountCount], path, n);
+    g_mountSeen[g_mountCount++][n] = 0;
+    const char* name = deviceName(d);
+    logf(L"mount %S: is %S (first asked for %S)", g_mountSeen[g_mountCount - 1], name ? name : "(no name)", path);
+}
+
 void* hkGetDevice(const char* path, bool readOnly) {
     if (readOnly && path)
         if (void* d = looseDevice(path)) return d;
-    return g_getDevice(path, readOnly);
+    void* d = g_getDevice(path, readOnly);
+    if (d && path && g_mountCount < 64) noteMount(path, d);
+    return d;
 }
 
 // Finds what the loose files need in the title at `base` and hooks GetDevice. Only when there are loose files under
