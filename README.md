@@ -46,6 +46,33 @@ The rebuilt files are listed once, when the loader is loaded. One of them might 
 or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
 so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
 
+## Loose files
+
+A mod can also be a folder of plain files that are not packed into anything: `mods\loose\<mod>\<mount>\<path>`.
+Nothing gets rebuilt. The game reads them where it would have read its own.
+
+- `mods\loose\mymod\common\data\version.txt` is read in place of `common:/data/version.txt`, which is inside
+  `common.rpf`. Any of the game's mounts works the same way: `common`, `platform`, `update`.
+- `mods\loose\mymod\g\common.rpf` is a whole file below the game folder. It's opened in place of the game's
+  `common.rpf` the same way a rebuilt one in `rpf\` is.
+- When two mods have the same file, the one whose folder name comes first wins and the log names the other. A file in
+  `rpf\` wins over a loose one below the game folder.
+
+How: the game asks `fiDevice::GetDevice` which device holds a path before it opens it. The loader hooks that. For a
+read of a path a mod has, it hands back a `fiDeviceRelative`, which is the game's own class for a folder mounted under
+another name. It sits over the game's local disk device and points at the mod's folder for that mount. Every
+other path, and every write, goes to the game as before. GetDevice, the local device, `fiDeviceRelative::FixName` and
+its vtable are all found by pattern in the title. If one isn't found, loose files under the game's mounts stay off
+and the log says so. Whole files below the game folder still work then.
+
+Loose files don't need the signature switch, because they're read from disk and not out of an archive. The check
+stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths are 255 bytes at most, so a file whose
+full path is longer is left out and logged.
+
+Checked without the game in `test\` (`HARNESS_LOOSE=files` and `archive`). `harness.exe --title <folder>
+<game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
+run, the way VIctory does. That needs the game files, so CI doesn't run it.
+
 ## The log
 
 `mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`

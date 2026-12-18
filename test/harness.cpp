@@ -2,12 +2,15 @@
 // store rpf\data\ttdb\ui\x.ttpf, then the stand-in title image, whose CreateFileW of a path below its
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
+// HARNESS_LOOSE=files adds loose files under loose\<mod>\<mount> (common:/ and platform:/, two mods with one clash),
+// read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g).
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
 // from this process's command line) and also opens the files by their full paths, as Larp and VODKA do.
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 static const std::wstring sep(1, static_cast<wchar_t>(0x5C));
@@ -57,8 +60,47 @@ static std::string first(HANDLE h) {
     return std::string(buf, n);
 }
 
+// harness.exe --title <folder with vicerpf_mods.dll> <game_scarlett_master.exe>: with one loose file, maps a copy of
+// the real title the way VIctory does (entry point, imports and TLS cleared, so nothing in it runs), with the .exe on
+// this command line for the loader to read its layout from, and checks from the log that the loader found GetDevice,
+// the local device, FixName and fiDeviceRelative's vtable in it, and hooked GetDevice. Needs the game, so not in CI.
+static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
+    std::wstring file = dir + sep + L"loose" + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt";
+    std::wstring copy = dir + sep + L"victory-image-check.dll";
+    if (!CopyFileW(exe, copy.c_str(), FALSE)) { printf("FAIL: could not copy the title\n"); return 1; }
+    HANDLE h = CreateFileW(copy.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    DWORD n = 0;
+    ReadFile(h, &dos, sizeof dos, &n, nullptr);
+    SetFilePointer(h, dos.e_lfanew, nullptr, FILE_BEGIN);
+    ReadFile(h, &nt, sizeof nt, &n, nullptr);
+    nt.OptionalHeader.AddressOfEntryPoint = 0;
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = {};
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS] = {};
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {};
+    nt.FileHeader.Characteristics |= IMAGE_FILE_DLL;
+    SetFilePointer(h, dos.e_lfanew, nullptr, FILE_BEGIN);
+    WriteFile(h, &nt, sizeof nt, &n, nullptr);
+    CloseHandle(h);
+    put(file, "LOOSE-A");
+    if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
+    HMODULE title = LoadLibraryW(copy.c_str());
+    DeleteFileW(file.c_str());
+    if (!title) { printf("FAIL: the title did not map (error %lu)\n", GetLastError()); return 1; }
+    std::wstring log = dir + sep + L"vicerpf_mods.log";
+    bool found = logLines(log, "loose files: GetDevice 1 found, local device ") == 1 && logLines(log, "FixName 1 found, 4 vtable candidates") == 1;
+    bool vtable = logLines(log, "fiDeviceRelative vtable: ") == 1 && logLines(log, "fiDeviceRelative vtable: 0000000000000000") == 0;
+    bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, ": MH_OK") >= 2;
+    bool ok = found && vtable && hooked;
+    printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, GetDevice %s\n", ok ? "PASS" : "FAIL",
+           found ? "found" : "NOT found", vtable ? "picked" : "NOT picked", hooked ? "hooked" : "NOT hooked");
+    return ok ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
+    if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
@@ -88,7 +130,24 @@ int wmain(int argc, wchar_t** argv) {
         }
         put(list, text.c_str());
     }
-    bool wantOff = wcscmp(mode, L"all") != 0;
+    // loose files: made for HARNESS_LOOSE, removed otherwise (the build folder is reused between runs)
+    wchar_t loose[8] = {};
+    GetEnvironmentVariableW(L"HARNESS_LOOSE", loose, 8);
+    std::wstring lroot = dir + sep + L"loose";
+    struct LooseFile { std::wstring path; const char* text; bool archive; };
+    const LooseFile looseFiles[] = {
+        {lroot + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt", "LOOSE-A", false},
+        {lroot + sep + L"bmod" + sep + L"common" + sep + L"data" + sep + L"version.txt", "LOOSE-B", false},
+        {lroot + sep + L"bmod" + sep + L"platform" + sep + L"Data" + sep + L"Other.TXT", "LOOSE-P", false},
+        {lroot + sep + L"amod" + sep + L"g" + sep + L"third.rpf", "LOOSEARCH", true},
+    };
+    bool looseArchive = wcscmp(loose, L"archive") == 0;
+    for (auto& f : looseFiles) {
+        DeleteFileW(f.path.c_str());
+        if (loose[0] && (!f.archive || looseArchive)) put(f.path, f.text);
+    }
+    put(dir + sep + L"game" + sep + L"third.rpf", "ORIG3");
+    bool wantOff = wcscmp(mode, L"all") != 0 || looseArchive;
     std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
     const wchar_t* exe = argc > 3 ? argv[3] : nullptr;
     if (exe && !CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to the original executable's path\n"); return 1; }
@@ -110,6 +169,18 @@ int wmain(int argc, wchar_t** argv) {
     std::string s = first(open((L"." + sep + store).c_str()));
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
     std::string g = first(open(L"gone.rpf"));
+    std::string third = first(open(L"third.rpf"));
+    // through the stand-in's GetDevice: a loose file, its path in other case, another mount, one no mod has, a write,
+    // a mount no mod uses
+    using ReadV = void (*)(const char*, bool, char*);
+    auto readV = reinterpret_cast<ReadV>(GetProcAddress(game, "readVirtual"));
+    char lv[16], lc[16], lp[16], lm[16], lw[16], lu[16];
+    readV("common:/data/version.txt", true, lv);
+    readV("COMMON:/Data/Version.txt", true, lc);
+    readV("platform:/data/other.txt", true, lp);
+    readV("common:/data/missing.txt", true, lm);
+    readV("common:/data/version.txt", false, lw);
+    readV("update:/data/version.txt", true, lu);
     ntRead(open(L"common.rpf"));
     // a handle reopened from the rebuilt file's (larp's DirectStorage reads that way): its read is logged too
     {
@@ -134,11 +205,21 @@ int wmain(int argc, wchar_t** argv) {
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk;
+    bool looseOk;
+    if (loose[0]) {
+        looseOk = strcmp(lv, "LOOSE-A") == 0 && strcmp(lc, "LOOSE-A") == 0 && strcmp(lp, "LOOSE-P") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
+                  strcmp(lw, "ARCHIVE") == 0 && strcmp(lu, "ARCHIVE") == 0 && third == (looseArchive ? "LOOSEARCH" : "ORIG3") &&
+                  logLines(log, "has it too; the first mod's is used") == 1 && logLines(log, "loose common:/data/version.txt -> ") == 1;
+    } else {
+        looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
+    }
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
     printf("; reads logged: %d whole (ReadFile), %d by NtReadFile, %d through a reopened handle", whole, straight, reopened);
+    printf("; loose (%S): common:/data/version.txt read %s, in other case %s, platform:/ %s, a file no mod has %s, a write %s, update:/ %s, third.rpf %s",
+           loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
     printf("\n");
     return ok ? 0 : 1;
 }
