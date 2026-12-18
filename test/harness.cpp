@@ -5,7 +5,8 @@
 // HARNESS_LOOSE=files adds loose files under loose\<mod>\<mount> (common:/ and platform:/, two mods with one clash),
 // read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g);
 // =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's;
-// =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added.
+// =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added, and one
+// whose RSC8 header doesn't match its length is refused.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
@@ -156,6 +157,10 @@ int wmain(int argc, wchar_t** argv) {
         DeleteFileW(f.c_str());
         if (stream) put(f, "STREAM");
     }
+    // a file that starts as a loose resource but whose header doesn't match its length: refused before the game sees it
+    const std::wstring badStream = lroot + sep + L"amod" + sep + L"stream" + sep + L"prop_bad.zdr";
+    DeleteFileW(badStream.c_str());
+    if (stream) put(badStream, "RSC8\x11\x1f" "AB\x31\x01\x01\x01\x01\x01\x01\x01" "body");
     std::wstring late = lroot + sep + L"cmod" + sep + L"common" + sep + L"data" + sep + L"late.txt";
     DeleteFileW(late.c_str());
     for (auto& f : looseFiles) {
@@ -246,7 +251,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     looseOk = looseOk && registered == wantRegistered &&
               (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
-                           logLines(log, "an earlier mod has a file of that name") == 1));
+                           logLines(log, "an earlier mod has a file of that name") == 1 &&
+                           logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));
     bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");

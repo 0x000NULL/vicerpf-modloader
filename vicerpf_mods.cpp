@@ -815,6 +815,32 @@ R vcall(void* obj, int slot, A... a) {
     return reinterpret_cast<R (*)(void*, A...)>((*static_cast<void***>(obj))[slot])(obj, a...);
 }
 
+// A loose resource as the game reads one (vicerpf's FORMAT.md, "Loose resources"): "RSC8", a version byte other than
+// 0, then two size words whose sizes add up to the rest of the file. A file that starts "RSC8" and is not that is
+// refused here, so a cut or hand-made header never reaches the streamer. A file without "RSC8" is a plain file.
+// Returns why it's refused, or nothing.
+std::wstring looseResourceProblem(const std::wstring& file) {
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return L"it can't be opened";
+    uint8_t h[16] = {};
+    DWORD got = 0;
+    LARGE_INTEGER size{};
+    const bool ok = ReadFile(f, h, sizeof(h), &got, nullptr) && GetFileSizeEx(f, &size);
+    CloseHandle(f);
+    if (!ok) return L"it can't be read";
+    if (got < 4 || memcmp(h, "RSC8", 4)) return {};
+    if (got < 16 || !h[4]) return L"its RSC8 header is cut short or has version 0";
+    uint32_t w0, w1;
+    memcpy(&w0, h + 8, 4), memcpy(&w1, h + 12, 4);
+    const uint64_t want = 16ull + (w0 & 0x7FFFFFF0u) + (w1 & 0xFFFFFFF0u);
+    if (static_cast<uint64_t>(size.QuadPart) != want) {
+        wchar_t b[128];
+        swprintf(b, 128, L"its RSC8 header says %llu bytes, the file has %lld", want, size.QuadPart);
+        return b;
+    }
+    return {};
+}
+
 void findStreamFiles(const std::wstring& dir) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + kSep + L"*").c_str(), &fd);
@@ -828,7 +854,9 @@ void findStreamFiles(const std::wstring& dir) {
         }
         bool taken = false;
         for (auto& s : g_stream) taken = taken || lower(s.file.substr(s.file.find_last_of(kSep) + 1)) == lower(n);
+        const std::wstring bad = taken ? std::wstring() : looseResourceProblem(dir + kSep + n);
         if (taken) logf(L"stream %s: an earlier mod has a file of that name; the first mod's is used", (dir + kSep + n).c_str());
+        else if (!bad.empty()) logf(L"stream %s: not used: %s", (dir + kSep + n).c_str(), bad.c_str());
         else g_stream.push_back({dir + kSep + n, utf8(dir + kSep + n)});
     } while (FindNextFileW(h, &fd));
     FindClose(h);
