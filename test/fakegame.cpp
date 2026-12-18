@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
+#include <vector>
 
 static volatile char g_big[65 << 20];  // .bss: image size, not file size
 
@@ -28,8 +30,12 @@ extern "C" __declspec(dllexport) const unsigned char* sigSwitch() { return g_sig
 //   jump to getDeviceImpl, so the loader's hook can call it for paths that are not loose
 // - a constructor that stores fiDeviceRelative's vtable, and the vtable (filled by DllMain)
 // - GetDebugName (lea rax,[rcx+0x10]; ret) for slot 62, FixName's first bytes, and a slot 45 that calls FixName
+// - RegisterStreamingFile's first 50 bytes, runnable (they ask GETCOLL for the file's collection and the collection for
+//   its type, as the game's do), then a jump to registerImpl; its registry; the one-file registration's first bytes,
+//   with the raw streamer's global (RAWPTR, filled by DllMain), never run
 namespace code {
-constexpr int GD = 0, STUB = 80, LOCAL = 88, CTOR = 112, NAME62 = 160, FIX = 168, ATTR45 = 216, VT = 232, SIZE = VT + 81 * 8;
+constexpr int GD = 0, STUB = 80, LOCAL = 88, CTOR = 112, NAME62 = 160, FIX = 168, ATTR45 = 216, VT = 232, REG = VT + 81 * 8,
+              GETCOLL = REG + 88, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, SIZE = RAWPTR + 8;
 struct Block { unsigned char b[SIZE]; };
 constexpr void put(Block& c, int at, std::initializer_list<int> bytes) {
     for (int v : bytes) c.b[at++] = static_cast<unsigned char>(v);
@@ -41,7 +47,9 @@ constexpr void rel(Block& c, int at, int target) {  // a rel32 at `at`, the next
 constexpr Block build() {
     Block c{};
     for (auto& v : c.b) v = 0xCC;
-    for (int i = VT; i < SIZE; i++) c.b[i] = 0;  // the vtable is empty until DllMain fills it
+    for (int i = VT; i < REG; i++) c.b[i] = 0;  // the vtable is empty until DllMain fills it
+    for (int i = REGISTRY; i < REGISTRY + 8; i++) c.b[i] = 0;
+    for (int i = RAWPTR; i < SIZE; i++) c.b[i] = 0;
     put(c, GD, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3, 0x48, 0x89, 0xCE, 0xE8, 0, 0, 0, 0, 0x8A, 0x0E, 0x48, 0x83,
                 0xF8, 0x0F, 0xBA, 0x0F, 0x00, 0x00, 0x00, 0x48, 0x0F, 0x42, 0xD0, 0x80, 0xF9, 0x3A,
                 0x48, 0x8D, 0x05, 0, 0, 0, 0, 0x48, 0x85, 0xC9, 0x0F, 0x85, 0, 0, 0, 0,
@@ -59,6 +67,19 @@ constexpr Block build() {
                  0xD6, 0xE8, 0, 0, 0, 0, 0x4C, 0x8D, 0x35, 0, 0, 0, 0, 0x84, 0xC0, 0x74, 0x00, 0x48, 0x85, 0xFF, 0xC3});
     put(c, ATTR45, {0xEB, 0x05, 0xE8, 0, 0, 0, 0, 0xC3});  // jmp over a call to FixName; ret
     rel(c, ATTR45 + 3, FIX);
+    put(c, REG, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49, 0x89, 0xCE,
+                 0x48, 0x8B, 0x0D, 0, 0, 0, 0, 0x89, 0xD6, 0xE8, 0, 0, 0, 0,
+                 0x48, 0x89, 0xC7, 0x48, 0x8B, 0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00,
+                 0x4C, 0x89, 0xF1, 0x89, 0xF2, 0x48, 0x83, 0xC4, 0x48, 0x5B, 0x5D, 0x5F, 0x5E,  // out, handle back; stack back
+                 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: registerImpl, at REG + 77
+    rel(c, REG + 22, REGISTRY);
+    rel(c, REG + 29, GETCOLL);
+    put(c, GETCOLL, {0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: getCollectionImpl, at GETCOLL + 6
+    put(c, ONE, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2, 0x01, 0xE8, 0, 0, 0,
+                 0, 0x48, 0x85, 0xC0, 0x74, 0x64, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89, 0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00,
+                 0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D, 0, 0, 0, 0, 0xC3});
+    rel(c, ONE + 19, GD);
+    rel(c, ONE + 50, RAWPTR);
     return c;
 }
 constexpr Block kBlock = build();
@@ -70,6 +91,66 @@ __declspec(allocate(".text$vrpf")) const code::Block g_code = code::kBlock;
 #else
 __attribute__((section(".text"), used)) const code::Block g_code = code::kBlock;
 #endif
+
+// Streaming: the archive's files (collection 1) and the raw streamer's (collection 0, the loose files the loader gives
+// it). A file's type is its extension's (zdr 5, ztd 6), its hash the joaat of its name without the extension.
+struct FakeCollection {
+    void* const* vtable;
+    uint32_t id;
+};
+static void* g_collectionVt[128];
+static FakeCollection g_archive{g_collectionVt, 1}, g_raw{g_collectionVt, 0};
+static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd"};
+static std::vector<std::string> g_rawFiles;
+static std::string g_registered;
+static int g_registerCount;
+
+static std::string fileOf(FakeCollection* c, uint32_t handle) {
+    uint32_t i = handle & 0xFFFF;
+    if (c == &g_archive) return i < 3 ? kArchiveFiles[i] : "";
+    return i < g_rawFiles.size() ? g_rawFiles[i] : "";
+}
+static std::string stemOf(std::string f) {
+    size_t slash = f.find_last_of("/\\");
+    if (slash != std::string::npos) f.erase(0, slash + 1);
+    size_t dot = f.rfind('.');
+    return dot == std::string::npos ? f : f.substr(0, dot);
+}
+extern "C" uint64_t collEntryIndex(FakeCollection*, const char* path) {
+    g_rawFiles.push_back(path);
+    return g_rawFiles.size() - 1;
+}
+extern "C" uint32_t collHash32(FakeCollection* c, uint32_t handle) {
+    uint32_t h = 0;
+    for (char ch : stemOf(fileOf(c, handle))) {
+        h += static_cast<uint8_t>(tolower(static_cast<uint8_t>(ch)));
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    return h + (h << 15);
+}
+extern "C" uint32_t collType(FakeCollection* c, uint32_t handle) {
+    std::string f = fileOf(c, handle);
+    return f.size() > 4 && f.compare(f.size() - 4, 4, ".zdr") == 0 ? 5 : f.size() > 4 && f.compare(f.size() - 4, 4, ".ztd") == 0 ? 6 : 0xFF;
+}
+extern "C" uint32_t collId(FakeCollection* c) { return c->id; }
+extern "C" void* getCollectionImpl(void*, uint32_t handle) { return handle >> 16 ? &g_archive : &g_raw; }
+extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
+    auto c = static_cast<FakeCollection*>(getCollectionImpl(nullptr, handle));
+    g_registered += (c == &g_raw ? "raw:" : "arc:") + stemOf(fileOf(c, handle)) + " ";
+    *out = ++g_registerCount;
+    return out;
+}
+// The archive's three files registered, as the game does when it mounts one; what got registered, in order.
+extern "C" __declspec(dllexport) const char* registerArchive() {
+    g_registered.clear();
+    auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < 3; i++) reg(&out, (1u << 16) | i);
+    return g_registered.c_str();
+}
 
 static char g_archiveDevice[16];  // what GetDevice gives for a path no loose file has: the game's own archive
 
@@ -107,6 +188,16 @@ static void fill() {
     for (int i = 0; i < 81; i++) vt[i] = b + code::STUB;
     vt[45] = b + code::ATTR45;
     vt[62] = b + code::NAME62;
+    void* regImpl = reinterpret_cast<void*>(&registerImpl);
+    memcpy(b + code::REG + 77, &regImpl, 8);
+    void* collImpl = reinterpret_cast<void*>(&getCollectionImpl);
+    memcpy(b + code::GETCOLL + 6, &collImpl, 8);
+    void* raw = &g_raw;
+    memcpy(b + code::RAWPTR, &raw, 8);
+    g_collectionVt[0x2A8 / 8] = reinterpret_cast<void*>(&collEntryIndex);
+    g_collectionVt[0x2B0 / 8] = reinterpret_cast<void*>(&collHash32);
+    g_collectionVt[0x2C0 / 8] = reinterpret_cast<void*>(&collType);
+    g_collectionVt[0x3D0 / 8] = reinterpret_cast<void*>(&collId);
     VirtualProtect(b, sizeof g_code, old, &old);
     FlushInstructionCache(GetCurrentProcess(), b, sizeof g_code);
 }

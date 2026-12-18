@@ -73,9 +73,22 @@ Loose files don't need the signature switch, because they're read from disk and 
 stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths are 255 bytes at most, so a file whose
 full path is longer is left out and logged.
 
-Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive` and `rescan`). `harness.exe --title <folder>
+Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan` and `stream`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
 run, the way VIctory does. That needs the game files, so CI doesn't run it.
+
+## Loose streamed files
+
+Models, texture dictionaries and the other files the game streams go in `mods\loose\<mod>\stream\`, in any
+folders below it. A file there with the same name and type as one in the game's archives is used in its place. A file
+no archive has is added, so the game can stream it by its name.
+
+How: the game registers each streamed file of an archive with `RegisterStreamingFile(out, handle)`. The loader puts
+every loose file into the game's raw streamer first, the way the game's own one-file registration does. The game then
+says each file's type and name hash. When an archive registers a file with the same type and hash, it gets the loose
+file's handle instead. A loose file that no archive has is registered once the first archive file of its type is.
+Both functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the log says
+so. These are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 ## The log
 

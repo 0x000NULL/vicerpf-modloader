@@ -204,6 +204,7 @@ void findLoose(bool later) {
     for (auto& mod : subfolders(g_looseRoot)) {
         for (auto& mount : subfolders(g_looseRoot + kSep + mod)) {
             std::wstring dir = g_looseRoot + kSep + mod + kSep + mount;
+            if (lower(mount) == L"stream") continue;  // streamed assets: findStream, at start only
             if (lower(mount) == L"g") {
                 std::vector<std::pair<std::wstring, std::wstring>> found;
                 findMods(dir, L"", found);
@@ -777,6 +778,137 @@ void hookDevices(uint8_t* base) {
     hook(base + gd[0], reinterpret_cast<void*>(&hkGetDevice), &g_getDevice, L"GetDevice");
 }
 
+// ---- streamed assets: loose\<mod>\stream\... (any folders below). The game registers each streamed file of an archive
+// with RegisterStreamingFile(out, handle), handle = collection << 16 | entry. A loose file goes into the game's raw
+// streamer (collection 0, as the game's own one-file registration does), which gives its type and name hash. An archive's
+// file of the same type and hash is registered with the loose file's handle instead (replaced); a loose file no archive
+// has is registered once the first archive file of its type is (added: that type's store exists by then). Read at start.
+const uint16_t kRegister[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49,
+                              0x89, 0xCE, 0x48, 0x8B, 0x0D, X, X, X, X, 0x89, 0xD6, 0xE8, X, X, X, X, 0x48, 0x89, 0xC7, 0x48, 0x8B,
+                              0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00};
+// the one-file registration: GetDevice(path), then the raw streamer (mov rbx, [raw streamer]) for a disk path
+const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2,
+                                 0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
+                                 0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D};
+// a collection's virtual functions (fiCollection), by vtable offset
+constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kFileType = 0x2C0 / 8, kCollectionId = 0x3D0 / 8;
+
+struct StreamFile {
+    std::wstring file;
+    std::string path8;
+    uint32_t handle = 0, type = 0xFF, hash = 0;
+    bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one)
+};
+std::vector<StreamFile> g_stream;
+using RegisterFn = uint32_t* (*)(uint32_t*, uint32_t);
+using CollectionFn = void* (*)(void*, uint32_t);
+RegisterFn g_register = nullptr;
+CollectionFn g_collection = nullptr;
+void** g_registry = nullptr;
+void** g_rawGlobal = nullptr;
+uint32_t g_rawId = 0;
+std::once_flag g_streamOnce;
+std::mutex g_streamLock;
+
+template <typename R, typename... A>
+R vcall(void* obj, int slot, A... a) {
+    return reinterpret_cast<R (*)(void*, A...)>((*static_cast<void***>(obj))[slot])(obj, a...);
+}
+
+void findStreamFiles(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + kSep + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring n = fd.cFileName;
+        if (n == L"." || n == L"..") continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            findStreamFiles(dir + kSep + n);
+            continue;
+        }
+        bool taken = false;
+        for (auto& s : g_stream) taken = taken || lower(s.file.substr(s.file.find_last_of(kSep) + 1)) == lower(n);
+        if (taken) logf(L"stream %s: an earlier mod has a file of that name; the first mod's is used", (dir + kSep + n).c_str());
+        else g_stream.push_back({dir + kSep + n, utf8(dir + kSep + n)});
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+void findStream() {
+    for (auto& mod : subfolders(g_looseRoot))
+        for (auto& mount : subfolders(g_looseRoot + kSep + mod))
+            if (lower(mount) == L"stream") findStreamFiles(g_looseRoot + kSep + mod + kSep + mount);
+    if (!g_stream.empty()) logf(L"stream: %zu loose streamed files", g_stream.size());
+}
+
+// Each loose file into the raw streamer, with the type and hash the game gives it. On the first registration.
+void streamPrepare() {
+    void* raw = *g_rawGlobal;
+    if (!raw) return logf(L"stream: the game's raw streamer isn't made yet: loose streamed files not used");
+    g_rawId = vcall<uint32_t>(raw, kCollectionId);
+    for (auto& f : g_stream) {
+        uint16_t entry = static_cast<uint16_t>(vcall<uint64_t>(raw, kEntryIndex, f.path8.c_str()));
+        if (entry == 0xFFFF) {
+            logf(L"stream %s: the raw streamer refused it", f.file.c_str());
+            continue;
+        }
+        f.handle = g_rawId << 16 | entry;
+        f.type = vcall<uint32_t>(raw, kFileType, f.handle);
+        f.hash = vcall<uint32_t>(raw, kHash32, f.handle);
+        f.ready = true;
+        logf(L"stream %s: type %u, hash %08X, handle %08X", f.file.c_str(), f.type, f.hash, f.handle);
+    }
+}
+
+uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
+    std::call_once(g_streamOnce, streamPrepare);
+    uint32_t type = 0xFF;
+    if (handle >> 16 != g_rawId) {
+        if (void* coll = g_collection(*g_registry, handle)) {
+            type = vcall<uint32_t>(coll, kFileType, handle);
+            const uint32_t hash = vcall<uint32_t>(coll, kHash32, handle);
+            std::lock_guard<std::mutex> lock(g_streamLock);
+            for (auto& f : g_stream) {
+                if (!f.ready || f.type != type || f.hash != hash) continue;
+                if (!f.stock) logf(L"stream %s: replaces the game's (archive handle %08X)", f.file.c_str(), handle);
+                f.stock = true;
+                handle = f.handle;
+                break;
+            }
+        }
+    }
+    uint32_t* r = g_register(out, handle);
+    if (type != 0xFF) {
+        std::lock_guard<std::mutex> lock(g_streamLock);
+        for (auto& f : g_stream) {
+            if (!f.ready || f.added || f.stock || f.type != type) continue;
+            f.added = true;
+            uint32_t index = 0;
+            g_register(&index, f.handle);
+            logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
+        }
+    }
+    return r;
+}
+
+// Finds RegisterStreamingFile, the collections' registry and lookup, and the raw streamer, and hooks the first. Only
+// with loose streamed files; a piece not found turns them off, and the log says which.
+void hookStreams(uint8_t* base) {
+    if (g_stream.empty()) return;
+    auto reg = findMasked(base, kRegister, sizeof kRegister / 2);
+    auto one = findMasked(base, kRegisterOne, sizeof kRegisterOne / 2);
+    logf(L"stream: RegisterStreamingFile %zu found, the one-file registration %zu found", reg.size(), one.size());
+    if (reg.size() != 1 || one.size() != 1) {
+        logf(L"loose streamed files turned off: the game's streaming functions were not found");
+        g_stream.clear();
+        return;
+    }
+    g_registry = reinterpret_cast<void**>(ripTarget(base + reg[0] + 19, 7));
+    g_collection = reinterpret_cast<CollectionFn>(ripTarget(base + reg[0] + 28, 5));
+    g_rawGlobal = reinterpret_cast<void**>(ripTarget(base + one[0] + 47, 7));
+    hook(base + reg[0], reinterpret_cast<void*>(&hkRegister), &g_register, L"RegisterStreamingFile");
+}
+
 uint8_t* g_base = nullptr;
 using Entry = void* (*)(void*, void*, void*, void*);
 Entry g_entry = nullptr;
@@ -877,6 +1009,7 @@ void install(uint8_t* base, bool bound = false) {
         return;
     }
     hookDevices(base);
+    hookStreams(base);
     if (g_index.load()) CloseHandle(CreateThread(nullptr, 0, watchLoose, nullptr, 0, nullptr));
     if (bound) return hookFiles();
     void* entry = base + g_entryRva;
@@ -971,7 +1104,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
     g_looseRoot = g_dir + kSep + L"loose";
     if (GetFileAttributesW(g_looseRoot.c_str()) & FILE_ATTRIBUTE_DIRECTORY && GetFileAttributesW(g_looseRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
-        findLoose(false);
+        findLoose(false), findStream();
     otherLoaders();
     // A PC build: the title is this process's own exe, mapped and bound before any mod loads (an ASI loader's
     // proxy DLL loads this one before the entry point runs). shortcut: untested until a PC build exists.

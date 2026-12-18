@@ -4,7 +4,8 @@
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
 // HARNESS_LOOSE=files adds loose files under loose\<mod>\<mount> (common:/ and platform:/, two mods with one clash),
 // read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g);
-// =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's.
+// =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's;
+// =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
@@ -84,18 +85,23 @@ static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
     SetFilePointer(h, dos.e_lfanew, nullptr, FILE_BEGIN);
     WriteFile(h, &nt, sizeof nt, &n, nullptr);
     CloseHandle(h);
+    std::wstring streamed = dir + sep + L"loose" + sep + L"amod" + sep + L"stream" + sep + L"prop_a.zdr";
     put(file, "LOOSE-A");
+    put(streamed, "STREAM");
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     HMODULE title = LoadLibraryW(copy.c_str());
     DeleteFileW(file.c_str());
+    DeleteFileW(streamed.c_str());
     if (!title) { printf("FAIL: the title did not map (error %lu)\n", GetLastError()); return 1; }
     std::wstring log = dir + sep + L"vicerpf_mods.log";
     bool found = logLines(log, "loose files: GetDevice 1 found, local device ") == 1 && logLines(log, "FixName 1 found, 4 vtable candidates") == 1;
     bool vtable = logLines(log, "fiDeviceRelative vtable: ") == 1 && logLines(log, "fiDeviceRelative vtable: 0000000000000000") == 0;
-    bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, ": MH_OK") >= 2;
-    bool ok = found && vtable && hooked;
-    printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, GetDevice %s\n", ok ? "PASS" : "FAIL",
-           found ? "found" : "NOT found", vtable ? "picked" : "NOT picked", hooked ? "hooked" : "NOT hooked");
+    bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, "RegisterStreamingFile at ") == 1 && logLines(log, ": MH_OK") >= 3;
+    bool streams = logLines(log, "stream: RegisterStreamingFile 1 found, the one-file registration 1 found") == 1;
+    bool ok = found && vtable && hooked && streams;
+    printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, the streaming functions %s, "
+           "GetDevice and RegisterStreamingFile %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
+           streams ? "found" : "NOT found", hooked ? "hooked" : "NOT hooked");
     return ok ? 0 : 1;
 }
 
@@ -142,7 +148,14 @@ int wmain(int argc, wchar_t** argv) {
         {lroot + sep + L"bmod" + sep + L"platform" + sep + L"Data" + sep + L"Other.TXT", "LOOSE-P", false},
         {lroot + sep + L"amod" + sep + L"g" + sep + L"third.rpf", "LOOSEARCH", true},
     };
-    bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0;
+    bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0, stream = wcscmp(loose, L"stream") == 0;
+    const std::wstring streamFiles[] = {lroot + sep + L"amod" + sep + L"stream" + sep + L"prop_a.zdr",
+                                        lroot + sep + L"amod" + sep + L"stream" + sep + L"sub" + sep + L"prop_new.zdr",
+                                        lroot + sep + L"bmod" + sep + L"stream" + sep + L"prop_a.zdr"};
+    for (auto& f : streamFiles) {
+        DeleteFileW(f.c_str());
+        if (stream) put(f, "STREAM");
+    }
     std::wstring late = lroot + sep + L"cmod" + sep + L"common" + sep + L"data" + sep + L"late.txt";
     DeleteFileW(late.c_str());
     for (auto& f : looseFiles) {
@@ -185,6 +198,9 @@ int wmain(int argc, wchar_t** argv) {
     readV("common:/data/version.txt", false, lw);
     readV("update:/data/version.txt", true, lu);
     // a rescan: a file added and one taken out while the game runs, read again once the loader saw the change
+    using RegisterArchive = const char* (*)();
+    std::string registered = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "registerArchive"))();
+    const char* wantRegistered = stream ? "raw:prop_a raw:prop_new arc:prop_b arc:tex_c " : "arc:prop_a arc:prop_b arc:tex_c ";
     char rl[16] = "", rv[16] = "";
     if (rescan) {
         put(late, "LATE");
@@ -228,6 +244,9 @@ int wmain(int argc, wchar_t** argv) {
     } else {
         looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
     }
+    looseOk = looseOk && registered == wantRegistered &&
+              (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
+                           logLines(log, "an earlier mod has a file of that name") == 1));
     bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
@@ -236,6 +255,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("; loose (%S): common:/data/version.txt read %s, in other case %s, platform:/ %s, a file no mod has %s, a write %s, update:/ %s, third.rpf %s",
            loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
     if (rescan) printf("; after a rescan: a new file read %s, a removed one read %s", rl, rv);
+    printf("; streaming registered: %s", registered.c_str());
     printf("\n");
     return ok ? 0 : 1;
 }
