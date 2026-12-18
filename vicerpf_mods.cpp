@@ -220,6 +220,21 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
     return h;
 }
 
+// larp-more-better's DirectStorage opens the archives itself, through Windows' own CreateFileW and not the one the
+// title imports, so with the title's hook alone it read the original archive at the rebuilt one's offsets. For a
+// layer that maps the title before it loads mods (see loadedTitle), Windows' CreateFileW is hooked too.
+CreateW g_hostCreateW = nullptr;
+bool g_hostHook = false;
+HANDLE WINAPI hkHostCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    const wchar_t* mod = path ? modFor(path, access) : nullptr;
+    if (!mod) return g_hostCreateW(path, access, share, sa, disp, flags, tmpl);
+    HANDLE h = g_hostCreateW(mod, access, share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, disp, flags, tmpl);
+    if (fallBack(h, mod, path)) return g_hostCreateW(path, access, share, sa, disp, flags, tmpl);
+    logf(L"open (Windows) %s\n  -> %s", path, mod);
+    remember(h, mod);
+    return h;
+}
+
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
     const wchar_t* mod = modFor(path, access);
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
@@ -434,6 +449,10 @@ void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
+    if (g_hostHook && !g_mods.empty()) {
+        void* host = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CreateFileW"));
+        if (host && host != slotted(g_slotW)) hook(host, reinterpret_cast<void*>(&hkHostCreateW), &g_hostCreateW, L"Windows' CreateFileW (for larp-more-better's DirectStorage)");
+    }
     // every read of a rebuilt file, by ReadFile (VIctory, DirectStorage included) or straight through NtReadFile (larp)
     if (!g_mods.empty()) {
         HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
@@ -570,6 +589,37 @@ VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
     install(static_cast<uint8_t*>(d->DllBase));
 }
 
+// A layer that maps the title image before it loads mods (larp-more-better does) has done so by the time this DLL
+// loads, so the notification never comes: look for the image among the modules already loaded. Same test as onDll:
+// 64 MB or more, and the game's CodeView record or a layer's image name.
+uint8_t* loadedTitle() {
+    auto peb = reinterpret_cast<PEB*>(NtCurrentTeb()->ProcessEnvironmentBlock);
+    if (!peb || !peb->Ldr) return nullptr;
+    auto head = &peb->Ldr->InMemoryOrderModuleList;
+    auto exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    for (auto e = head->Flink; e && e != head; e = e->Flink) {
+        auto m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InMemoryOrderLinks);
+        auto base = static_cast<uint8_t*>(m->DllBase);
+        if (!base || base == exe) continue;
+        auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) continue;
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) continue;
+        DWORD size = nt->OptionalHeader.SizeOfImage;
+        if (size < (64u << 20)) continue;
+        bool title = namesGamePdb(base, size);
+        if (!title && m->FullDllName.Buffer) {
+            const wchar_t* full = m->FullDllName.Buffer;
+            size_t n = m->FullDllName.Length / sizeof(wchar_t), at = n;
+            while (at && full[at - 1] != L'\\' && full[at - 1] != L'/') at--;
+            for (const wchar_t* p : kImagePrefixes)
+                title = title || (n - at >= wcslen(p) && _wcsnicmp(full + at, p, wcslen(p)) == 0);
+        }
+        if (title) return base;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 // Who else changes what the game reads, said once at the start: ragetools' or_loader.dll beside this one
@@ -611,7 +661,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
         install(exe, true);
         return TRUE;
     }
-    // The layers load mods before they map the title image
+    // Most layers load mods before they map the title image; larp-more-better maps it first.
+    if (uint8_t* title = loadedTitle()) {
+        if (!g_done.exchange(true)) {
+            logf(L"the game image was mapped before this loader (larp-more-better does that)");
+            g_hostHook = true;
+            install(title);
+        }
+        return TRUE;
+    }
     auto reg = reinterpret_cast<Register>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
     PVOID cookie = nullptr;
     LONG s = reg ? reg(0, onDll, nullptr, &cookie) : -1;
