@@ -3,7 +3,8 @@
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
 // HARNESS_LOOSE=files adds loose files under loose\<mod>\<mount> (common:/ and platform:/, two mods with one clash),
-// read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g).
+// read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g);
+// =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
@@ -141,7 +142,9 @@ int wmain(int argc, wchar_t** argv) {
         {lroot + sep + L"bmod" + sep + L"platform" + sep + L"Data" + sep + L"Other.TXT", "LOOSE-P", false},
         {lroot + sep + L"amod" + sep + L"g" + sep + L"third.rpf", "LOOSEARCH", true},
     };
-    bool looseArchive = wcscmp(loose, L"archive") == 0;
+    bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0;
+    std::wstring late = lroot + sep + L"cmod" + sep + L"common" + sep + L"data" + sep + L"late.txt";
+    DeleteFileW(late.c_str());
     for (auto& f : looseFiles) {
         DeleteFileW(f.path.c_str());
         if (loose[0] && (!f.archive || looseArchive)) put(f.path, f.text);
@@ -181,6 +184,17 @@ int wmain(int argc, wchar_t** argv) {
     readV("common:/data/missing.txt", true, lm);
     readV("common:/data/version.txt", false, lw);
     readV("update:/data/version.txt", true, lu);
+    // a rescan: a file added and one taken out while the game runs, read again once the loader saw the change
+    char rl[16] = "", rv[16] = "";
+    if (rescan) {
+        put(late, "LATE");
+        DeleteFileW(looseFiles[0].path.c_str());
+        for (int i = 0; i < 100 && (strcmp(rl, "LATE") || strcmp(rv, "LOOSE-B")); i++) {
+            Sleep(100);
+            readV("common:/data/late.txt", true, rl);
+            readV("common:/data/version.txt", true, rv);
+        }
+    }
     ntRead(open(L"common.rpf"));
     // a handle reopened from the rebuilt file's (larp's DirectStorage reads that way): its read is logged too
     {
@@ -209,7 +223,8 @@ int wmain(int argc, wchar_t** argv) {
     if (loose[0]) {
         looseOk = strcmp(lv, "LOOSE-A") == 0 && strcmp(lc, "LOOSE-A") == 0 && strcmp(lp, "LOOSE-P") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
                   strcmp(lw, "ARCHIVE") == 0 && strcmp(lu, "ARCHIVE") == 0 && third == (looseArchive ? "LOOSEARCH" : "ORIG3") &&
-                  logLines(log, "has it too; the first mod's is used") == 1 && logLines(log, "loose common:/data/version.txt -> ") == 1;
+                  logLines(log, "has it too; the first mod's is used") >= 1 && logLines(log, "loose common:/data/version.txt -> ") >= 1 &&
+                  (!rescan || (strcmp(rl, "LATE") == 0 && strcmp(rv, "LOOSE-B") == 0 && logLines(log, "loose (rescanned):") >= 1));
     } else {
         looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
     }
@@ -220,6 +235,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("; reads logged: %d whole (ReadFile), %d by NtReadFile, %d through a reopened handle", whole, straight, reopened);
     printf("; loose (%S): common:/data/version.txt read %s, in other case %s, platform:/ %s, a file no mod has %s, a write %s, update:/ %s, third.rpf %s",
            loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
+    if (rescan) printf("; after a rescan: a new file read %s, a removed one read %s", rl, rv);
     printf("\n");
     return ok ? 0 : 1;
 }

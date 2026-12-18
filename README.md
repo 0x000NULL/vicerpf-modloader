@@ -57,6 +57,10 @@ Nothing gets rebuilt. The game reads them where it would have read its own.
   `common.rpf` the same way a rebuilt one in `rpf\` is.
 - When two mods have the same file, the one whose folder name comes first wins and the log names the other. A file in
   `rpf\` wins over a loose one below the game folder.
+- The loose folder is watched while the game runs. A second after it last changes, the loader reads it again, and
+  files added, changed or taken out count for what the game opens from then on. What the game already read stays as
+  it is until a restart. The game must start with a `loose` folder there, even an empty one. While the signature
+  check is on, a loose `.rpf` that turns up later waits for the next start, since the game can't take it.
 
 How: the game asks `fiDevice::GetDevice` which device holds a path before it opens it. The loader hooks that. For a
 read of a path a mod has, it hands back a `fiDeviceRelative`, which is the game's own class for a folder mounted under
@@ -69,7 +73,7 @@ Loose files don't need the signature switch, because they're read from disk and 
 stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths are 255 bytes at most, so a file whose
 full path is longer is left out and logged.
 
-Checked without the game in `test\` (`HARNESS_LOOSE=files` and `archive`). `harness.exe --title <folder>
+Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive` and `rescan`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
 run, the way VIctory does. That needs the game files, so CI doesn't run it.
 

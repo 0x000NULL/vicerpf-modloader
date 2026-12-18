@@ -61,8 +61,8 @@ bool endsWith(const std::wstring& s, const wchar_t* tail) {
     return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
 }
 
-// Every file under `dir` (recursively), keyed by its path from the rpf folder.
-void findMods(const std::wstring& dir, const std::wstring& rel) {
+// Every file under `dir` (recursively), keyed by its path from the rpf folder, into OUT.
+void findMods(const std::wstring& dir, const std::wstring& rel, std::vector<std::pair<std::wstring, std::wstring>>& out) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + kSep + L"*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -70,11 +70,11 @@ void findMods(const std::wstring& dir, const std::wstring& rel) {
         std::wstring n = fd.cFileName;
         if (n == L"." || n == L"..") continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            findMods(dir + kSep + n, rel + kSep + n);
+            findMods(dir + kSep + n, rel + kSep + n, out);
         } else if (rel.empty() && lower(n) == L"vicerpf-signed.txt") {
             continue;  // vicerpf's list of the files it wrote in place (allSigned), not a file of the game
         } else {
-            g_mods.emplace_back(lower(rel + kSep + n), dir + kSep + n);
+            out.emplace_back(lower(rel + kSep + n), dir + kSep + n);
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -99,10 +99,22 @@ struct LooseMount {
     std::wstring dir;           // loose\<mod>\common
     RelativeDevice dev{};
 };
+// What the loose folder holds, built at load and again when it changes (a rescan), then swapped in whole.
+struct LooseIndex {
+    std::unordered_map<std::string, LooseMount*> files;  // "common:/data/version.txt" -> the mount of the mod that has it
+    std::vector<std::string> mounts;
+    std::vector<std::pair<std::wstring, std::wstring>> whole;  // mount g: (path below the game folder, the file)
+    size_t archives = 0;        // loose .rpf files: they need the signature switch
+};
+std::mutex g_looseLock;
+// Never freed: the game may hold a device while a file is open, and a handle's read log names a file of an index.
 std::vector<std::unique_ptr<LooseMount>> g_looseMounts;
-std::unordered_map<std::string, LooseMount*> g_loose;  // "common:/data/version.txt" -> the mount of the mod that has it
-std::vector<std::string> g_looseMountNames;
-size_t g_looseArchives = 0;     // loose .rpf files under the game's mounts: they need the signature switch
+std::vector<std::shared_ptr<const LooseIndex>> g_looseIndexes;
+std::atomic<const LooseIndex*> g_index{nullptr};
+std::wstring g_looseRoot;
+bool g_signatureOn = false;     // the game checks archives' signatures: a loose .rpf found later waits for a restart
+std::atomic<void**> g_relativeVtable{nullptr};
+void* g_localDevice = nullptr;
 
 std::string utf8(const std::wstring& s) {
     int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
@@ -118,7 +130,14 @@ std::string looseKey(const std::string& mount, const std::string& rel) {
     return k;
 }
 
-void findLooseFiles(LooseMount* m, const std::wstring& dir, const std::wstring& rel) {
+// An archive found by a rescan while the game checks signatures: the game can't take it, so it waits for a restart.
+bool archiveWaits(const std::wstring& file, bool later) {
+    if (!later || !g_signatureOn || !endsWith(lower(file), L".rpf")) return false;
+    logf(L"loose %s: an archive added while the game runs with the signature check on: used from the next start", file.c_str());
+    return true;
+}
+
+void findLooseFiles(LooseIndex& idx, LooseMount* m, const std::wstring& dir, const std::wstring& rel, bool later) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + kSep + L"*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -127,17 +146,18 @@ void findLooseFiles(LooseMount* m, const std::wstring& dir, const std::wstring& 
         if (n == L"." || n == L"..") continue;
         std::wstring r = rel.empty() ? n : rel + kSep + n;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            findLooseFiles(m, dir + kSep + n, r);
+            findLooseFiles(idx, m, dir + kSep + n, r, later);
             continue;
         }
         std::string key = looseKey(m->mount, utf8(r));
         // the game's FixName copies the whole path into 255 bytes
         if (strlen(m->dev.name) + key.size() - m->mount.size() - 2 >= 255) {
             logf(L"loose %S: path too long for the game (255 bytes), left out", key.c_str());
-        } else if (!g_loose.emplace(key, m).second) {
+        } else if (archiveWaits(r, later)) {
+        } else if (!idx.files.emplace(key, m).second) {
             logf(L"loose %S: %s has it too; the first mod's is used", key.c_str(), m->dir.c_str());
         } else if (endsWith(lower(r), L".rpf")) {
-            g_looseArchives++;
+            idx.archives++;
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -157,44 +177,74 @@ std::vector<std::wstring> subfolders(const std::wstring& dir) {
     return out;
 }
 
-void findLoose(const std::wstring& root) {
-    size_t gFiles = g_mods.size();
-    for (auto& mod : subfolders(root)) {
-        for (auto& mount : subfolders(root + kSep + mod)) {
-            std::wstring dir = root + kSep + mod + kSep + mount;
+// The device for a mod's mount folder: the one made before for that folder, so a device the game holds stays good.
+LooseMount* mountFor(const std::wstring& dir, const std::wstring& mount) {
+    for (auto& m : g_looseMounts)
+        if (m->dir == dir) return m.get();
+    auto m = std::make_unique<LooseMount>();
+    m->mount = utf8(lower(mount));
+    m->dir = dir;
+    std::string name = utf8(dir) + '\\';
+    if (name.size() >= sizeof m->dev.name) {
+        logf(L"loose %s: folder path too long for the game (255 bytes), left out", dir.c_str());
+        return nullptr;
+    }
+    memcpy(m->dev.name, name.c_str(), name.size() + 1);
+    m->dev.nameOffset = static_cast<int32_t>(m->mount.size() + 2);  // "common:/"
+    m->dev.vtable = g_relativeVtable.load();
+    m->dev.device = g_localDevice;
+    g_looseMounts.push_back(std::move(m));
+    return g_looseMounts.back().get();
+}
+
+// LATER: a rescan while the game runs.
+void findLoose(bool later) {
+    std::lock_guard<std::mutex> lock(g_looseLock);
+    auto idx = std::make_shared<LooseIndex>();
+    for (auto& mod : subfolders(g_looseRoot)) {
+        for (auto& mount : subfolders(g_looseRoot + kSep + mod)) {
+            std::wstring dir = g_looseRoot + kSep + mod + kSep + mount;
             if (lower(mount) == L"g") {
-                size_t before = g_mods.size();
-                findMods(dir, L"");
+                std::vector<std::pair<std::wstring, std::wstring>> found;
+                findMods(dir, L"", found);
                 // a path a rebuilt file or an earlier mod already has keeps that one
-                for (size_t i = before; i < g_mods.size();) {
+                for (auto& f : found) {
                     bool taken = false;
-                    for (size_t j = 0; j < before && !taken; j++) taken = g_mods[j].first == g_mods[i].first;
-                    if (taken) {
-                        logf(L"loose g:%s: taken already by an earlier mod or a rebuilt file, %s left out", g_mods[i].first.c_str(), g_mods[i].second.c_str());
-                        g_mods.erase(g_mods.begin() + static_cast<ptrdiff_t>(i));
-                    } else {
-                        i++;
-                    }
+                    for (auto& m : g_mods) taken = taken || m.first == f.first;
+                    for (auto& m : idx->whole) taken = taken || m.first == f.first;
+                    if (taken) logf(L"loose g:%s: taken already by an earlier mod or a rebuilt file, %s left out", f.first.c_str(), f.second.c_str());
+                    else if (!archiveWaits(f.second, later)) idx->whole.push_back(f), idx->archives += endsWith(f.first, L".rpf");
                 }
                 continue;
             }
-            auto m = std::make_unique<LooseMount>();
-            m->mount = utf8(lower(mount));
-            m->dir = dir;
-            std::string name = utf8(dir) + '\\';
-            if (name.size() >= sizeof m->dev.name) {
-                logf(L"loose %s: folder path too long for the game (255 bytes), left out", dir.c_str());
-                continue;
-            }
-            memcpy(m->dev.name, name.c_str(), name.size() + 1);
-            m->dev.nameOffset = static_cast<int32_t>(m->mount.size() + 2);  // "common:/"
-            findLooseFiles(m.get(), dir, L"");
-            if (std::find(g_looseMountNames.begin(), g_looseMountNames.end(), m->mount) == g_looseMountNames.end())
-                g_looseMountNames.push_back(m->mount);
-            g_looseMounts.push_back(std::move(m));
+            LooseMount* m = mountFor(dir, mount);
+            if (!m) continue;
+            findLooseFiles(*idx, m, dir, L"", later);
+            if (std::find(idx->mounts.begin(), idx->mounts.end(), m->mount) == idx->mounts.end()) idx->mounts.push_back(m->mount);
         }
     }
-    logf(L"loose: %zu files under the game's mounts, %zu whole files below the game folder, in %s", g_loose.size(), g_mods.size() - gFiles, root.c_str());
+    logf(L"loose%s: %zu files under the game's mounts, %zu whole files below the game folder, in %s", later ? L" (rescanned)" : L"",
+         idx->files.size(), idx->whole.size(), g_looseRoot.c_str());
+    g_looseIndexes.push_back(idx);
+    g_index.store(idx.get());
+}
+
+// A rescan after the loose folder changes, once it has been quiet for a second (a mod being copied in changes it many
+// times): files added, changed or taken out are used for what the game opens from then on.
+DWORD WINAPI watchLoose(void*) {
+    HANDLE ch = FindFirstChangeNotificationW(g_looseRoot.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                                             FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (ch == INVALID_HANDLE_VALUE) {
+        logf(L"loose: the folder can't be watched (error %lu): changes need a restart", GetLastError());
+        return 0;
+    }
+    while (WaitForSingleObject(ch, INFINITE) == WAIT_OBJECT_0) {
+        do {
+            if (!FindNextChangeNotification(ch)) return 0;
+        } while (WaitForSingleObject(ch, 1000) == WAIT_OBJECT_0);
+        findLoose(true);
+    }
+    return 0;
 }
 
 std::wstring normParts(const wchar_t* path) {
@@ -234,6 +284,14 @@ const wchar_t* modFor(const wchar_t* path, DWORD access) {
         if (p == m.first) {
             logf(L"  -> %s", m.second.c_str());
             return m.second.c_str();
+        }
+    }
+    if (const LooseIndex* idx = g_index.load()) {
+        for (auto& m : idx->whole) {
+            if (p == m.first) {
+                logf(L"  -> %s", m.second.c_str());
+                return m.second.c_str();
+            }
         }
     }
     return nullptr;
@@ -584,10 +642,8 @@ const uint8_t kNameAt10[] = {0x48, 0x8D, 0x41, 0x10, 0xC3};  // lea rax,[rcx+0x1
 
 using GetDevice = void* (*)(const char*, bool);
 GetDevice g_getDevice = nullptr;
-void* g_localDevice = nullptr;
 uint8_t* g_fixName = nullptr;
 std::vector<void**> g_vtableCandidates;
-std::atomic<void**> g_relativeVtable{nullptr};
 std::mutex g_vtableLock;
 bool g_vtableLogged = false;
 std::atomic<int> g_looseHits{0};
@@ -634,6 +690,7 @@ bool relativeReady() {
     if (found || !g_vtableLogged) logf(L"fiDeviceRelative vtable: %p (%zu candidates)", static_cast<void*>(found), g_vtableCandidates.size());
     g_vtableLogged = true;
     if (!found) return false;
+    std::lock_guard<std::mutex> loose(g_looseLock);
     for (auto& m : g_looseMounts) {
         m->dev.vtable = found;
         m->dev.device = g_localDevice;
@@ -647,11 +704,13 @@ void* looseDevice(const char* path) {
     size_t colon = 0;
     while (colon < 16 && path[colon] && path[colon] != ':') colon++;
     if (path[colon] != ':' || (path[colon + 1] != '/' && path[colon + 1] != '\\') || path[colon + 2] == '/' || path[colon + 2] == '\\') return nullptr;
+    const LooseIndex* idx = g_index.load();
+    if (!idx) return nullptr;
     std::string mount(path, colon);
     for (auto& c : mount) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
-    if (std::find(g_looseMountNames.begin(), g_looseMountNames.end(), mount) == g_looseMountNames.end()) return nullptr;
-    auto it = g_loose.find(looseKey(mount, path + colon + 2));
-    if (it == g_loose.end()) return nullptr;
+    if (std::find(idx->mounts.begin(), idx->mounts.end(), mount) == idx->mounts.end()) return nullptr;
+    auto it = idx->files.find(looseKey(mount, path + colon + 2));
+    if (it == idx->files.end()) return nullptr;
     if (!relativeReady()) return nullptr;
     if (g_looseHits.fetch_add(1) < 2000) logf(L"loose %S -> %s", path, it->second->dir.c_str());
     return &it->second->dev;
@@ -696,10 +755,10 @@ void* hkGetDevice(const char* path, bool readOnly) {
     return d;
 }
 
-// Finds what the loose files need in the title at `base` and hooks GetDevice. Only when there are loose files under
-// one of the game's mounts; each piece that is not found turns them off, and the log says which.
+// Finds what the loose files need in the title at `base` and hooks GetDevice. Only when the mods folder has a loose
+// folder (a rescan can fill it later); each piece that is not found turns them off, and the log says which.
 void hookDevices(uint8_t* base) {
-    if (g_loose.empty()) return;
+    if (!g_index.load()) return;
     auto gd = findMasked(base, kGetDevice, sizeof kGetDevice / 2);
     auto fix = findMasked(base, kFixName, sizeof kFixName / 2);
     auto ctors = findMasked(base, kCtor, sizeof kCtor / 2);
@@ -712,7 +771,6 @@ void hookDevices(uint8_t* base) {
     logf(L"loose files: GetDevice %zu found, local device %p, FixName %zu found, %zu vtable candidates", gd.size(), g_localDevice, fix.size(), ctors.size());
     if (gd.size() != 1 || !g_localDevice || !g_fixName || ctors.empty()) {
         logf(L"loose files under the game's mounts turned off: the game's device functions were not found");
-        g_loose.clear();
         return;
     }
     relativeReady();
@@ -734,7 +792,7 @@ void hookFiles() {
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
     // every read of a rebuilt file, by ReadFile (VIctory, DirectStorage included) or straight through NtReadFile (larp)
-    if (!g_mods.empty()) {
+    if (!g_mods.empty() || g_index.load()) {
         HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
         hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
@@ -763,8 +821,9 @@ bool allSigned() {
     }
     // a loose archive under the game's mounts is read as an archive, with its signature checked; other loose files are
     // read from disk, outside any archive, so they need no switch
-    if (g_looseArchives) {
-        logf(L"signature switch needed: %zu loose archives under the game's mounts", g_looseArchives);
+    const LooseIndex* idx = g_index.load();
+    if (idx && idx->archives) {
+        logf(L"signature switch needed: %zu loose archives", idx->archives);
         return false;
     }
     std::vector<std::pair<std::wstring, std::pair<unsigned long long, unsigned long long>>> listed;
@@ -799,7 +858,7 @@ bool allSigned() {
         n++;
     }
     logf(L"signature check left on: every rebuilt archive (%zu) keeps its signature, as vicerpf-signed.txt says", n);
-    if (!g_loose.empty()) logf(L"loose files need no signature switch: they are read from disk, not from an archive");
+    if (idx && (!idx->files.empty() || !idx->whole.empty())) logf(L"loose files need no signature switch: they are read from disk, not from an archive");
     return true;
 }
 
@@ -811,12 +870,14 @@ void install(uint8_t* base, bool bound = false) {
         logf(L"no entry point found: nothing hooked");
         return;
     }
-    if (!allSigned()) patchSignatureCheck(base);
+    g_signatureOn = allSigned();
+    if (!g_signatureOn) patchSignatureCheck(base);
     if (MH_Initialize() != MH_OK) {
         logf(L"MinHook did not start");
         return;
     }
     hookDevices(base);
+    if (g_index.load()) CloseHandle(CreateThread(nullptr, 0, watchLoose, nullptr, 0, nullptr));
     if (bound) return hookFiles();
     void* entry = base + g_entryRva;
     MH_STATUS st = MH_CreateHook(entry, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
@@ -905,10 +966,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     g_dir = path;
     g_dir.resize(g_dir.find_last_of(L"/\x5C"));
     g_log = _wfsopen((g_dir + kSep + L"vicerpf_mods.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
-    findMods(g_dir + kSep + L"rpf", L"");
+    findMods(g_dir + kSep + L"rpf", L"", g_mods);
     logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
-    findLoose(g_dir + kSep + L"loose");
+    g_looseRoot = g_dir + kSep + L"loose";
+    if (GetFileAttributesW(g_looseRoot.c_str()) & FILE_ATTRIBUTE_DIRECTORY && GetFileAttributesW(g_looseRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
+        findLoose(false);
     otherLoaders();
     // A PC build: the title is this process's own exe, mapped and bound before any mod loads (an ASI loader's
     // proxy DLL loads this one before the entry point runs). shortcut: untested until a PC build exists.
