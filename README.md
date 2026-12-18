@@ -79,16 +79,27 @@ run, the way VIctory does. That needs the game files, so CI doesn't run it.
 
 ## Loose streamed files
 
-Models, texture dictionaries and the other files the game streams go in `mods\loose\<mod>\stream\`, in any
-folders below it. A file there with the same name and type as one in the game's archives is used in its place. A file
-no archive has is added, so the game can stream it by its name.
+Models, texture dictionaries, archetype files (`.ztyp`), map files (`.zmap`) and the other files the game streams go
+in `mods\loose\<mod>\stream\`, in any folders below it. A file there with the same name and type as one in the game's
+archives is used in its place. A file no archive has is added, so the game can stream it by its name. A new prop
+needs both its model and an archetype for it in a loose `.ztyp`.
+
+A loose resource is its 16-byte `RSC8` header and then the entry, not compressed. `vicerpf cat --loose <entry>` writes
+one from the game's files, and `vicerpf mod pack --loose` writes the changed ones of a mod (a model from its `.glb`, an
+archetype file from its `.xml`). The loader checks the header at start and leaves out a file whose header doesn't
+match its length. Compressed forms don't load: a deflated `.ztyp` crashed the game.
 
 How: the game registers each streamed file of an archive with `RegisterStreamingFile(out, handle)`. The loader puts
 every loose file into the game's raw streamer first, the way the game's own one-file registration does. The game then
-says each file's type and name hash. When an archive registers a file with the same type and hash, it gets the loose
-file's handle instead. A loose file that no archive has is registered once the first archive file of its type is.
-Both functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the log says
-so. These are read once, at start. When two mods have a file of the same name, the first mod's is used.
+says each file's type, its 32-bit hash and the 64-bit key of its name. When an archive registers a file of the same
+type and hash or key, it gets the loose file's handle instead. Archives give their models no 32-bit hash, so models
+match by the key. A loose file that no archive has is registered once the game has registered no file of its type for
+2 seconds, so a game file of its name that comes later in the same start-up burst is replaced, never doubled. Both
+functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the log says so.
+These are read once, at start. When two mods have a file of the same name, the first mod's is used.
+
+In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
+and a new prop, a model and its archetype added loose, spawned under its own name.
 
 ## The log
 
