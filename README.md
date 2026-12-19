@@ -1,10 +1,20 @@
 # vicerpf_mods
 
 A mod for every Xbox layer. It makes GTA VI open rebuilt archives in place of its own, so mods don't need any change
-to the game install. It works under VIctory and its forks (foxhound for example), darner, and larp and its forks
-(VODKA, GIMZZY's and Nerr). ViceHook's
-[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md) has which layers it was run under,
-and when.
+to the game install.
+
+Layers it has run under in the game (Xbox 1.0.2.1):
+
+- larp: last on 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its
+  three changed models read, no failed reads).
+- VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
+- VODKA: 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
+
+darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
+the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
+out of memory on our PC before it opens an archive, with or without mods. From 2026-12-18 on, vicerpf's in-game
+checks run under larp only. ViceHook's
+[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md) has the evidence files.
 
 ## Using it
 
