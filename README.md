@@ -226,6 +226,9 @@ All of this is Xbox 1.0.2.1 under VIctory.
   the image mapped and 5, 30 and 60 s later, and the start-up they jump to was hooked ("entry point at ... left as it
   is; the start-up it goes on to, at ...: MH_OK"). The game read all three rebuilt models. Logs in
   `H:\GTA6\layers\results\vicerpf-v27-v73-v41entry-larp-20261220-130851` on the test PC.
+- 2026-12-20, under larp (13:44): the loader of d8008a2 (with the guard on the `.exe`'s headers) and V10's billboards
+  as sized resource files. The entry point was left as it is, and the game read and drew all three rebuilt models.
+  Logs in `H:\GTA6\layers\results\vicerpf-v27-v74-v43vres-larp-20261220-134419` on the test PC.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
