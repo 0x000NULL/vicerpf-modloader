@@ -215,6 +215,11 @@ All of this is Xbox 1.0.2.1 under VIctory.
   mods, had 132,873 requests and none failed. The mods' edited labels and the textures made from PNG (zlib chunks,
   from the pack `mod install` made) were on screen in the pause menu. The XML-made PSIN file was read whole and its
   edited values were in the game's memory. The mods folder was the way it had been after uninstalling both.
+- 2026-12-20, under larp (13:08): the loader of ebf5d2c with V10's billboards rebuilt, and a stand-in plugin of ours
+  that reads the title's 14 entry bytes the way bbc-mods' `xinput1_4.dll` does. The bytes matched the game's own as
+  the image mapped and 5, 30 and 60 s later, and the start-up they jump to was hooked ("entry point at ... left as it
+  is; the start-up it goes on to, at ...: MH_OK"). The game read all three rebuilt models. Logs in
+  `H:\GTA6\layers\results\vicerpf-v27-v73-v41entry-larp-20261220-130851` on the test PC.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
