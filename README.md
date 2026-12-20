@@ -178,6 +178,12 @@ A mods folder on a real drive G: works under VODKA too. The title opens its own 
 (`\\?\Volume{...}\`) when it has one. Rebuilt files on other drives still go through the title's `CreateFileW`, as
 before. This also comes from VicePeds' patch.
 
+A damaged or cut-off `.exe` on the command line doesn't stop the game. The loader checks the headers it reads from it
+(the `MZ` and `PE` signatures, and that the 64-bit header is inside the file) and guards the read. If they don't hold,
+it hooks nothing, logs "the executable's headers do not read: nothing hooked", and the game runs on its own archives.
+Before, such a file faulted inside the DLL notification, before the title started. The guard also follows VicePeds'
+patch.
+
 ## The archive signature
 
 Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is set (`mov al,[rdx+8]; test al,1;
@@ -260,6 +266,9 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` from `fakevodka.dll`, which sends
   every `G:\` path below the game folder, as VODKA's does: `G:\common.rpf` has to read the rebuilt copy on G:.
   It's skipped where G: is in use already, and CI requires it to pass
+- with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
+  line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes
+  here
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

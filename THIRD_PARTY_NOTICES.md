@@ -93,7 +93,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## VicePeds
 
 The hook on the C runtime start-up instead of the entry point (`startOf` in `vicerpf_mods.cpp`) and the opening of
-rebuilt files on drive G: with Windows' own `CreateFileW` (`onDriveG`) follow VicePeds'
+rebuilt files on drive G: with Windows' own `CreateFileW` (`onDriveG`), and the guarded read of the `.exe`'s headers
+(`scanLayout`) follow VicePeds'
 patch to this loader (`patches/vicerpf.patch` in VicePeds, https://github.com/FrosttysBots/VicePeds). Its license:
 
 ```

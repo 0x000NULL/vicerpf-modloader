@@ -560,6 +560,34 @@ std::vector<std::wstring> splitArgs(const std::wstring& line) {
     return out;
 }
 
+// The NT headers of the image at `hdr` (a file of `fileSize` bytes when `asFile`), with the entry point and the
+// CreateFileW and CreateFile2 import slots read from them; null when they don't hold (no MZ or PE signature, a 64-bit
+// header past the file's end) or reading faults (a cut-off or damaged .exe, inside the DLL notification, before the
+// title starts). The guard follows VicePeds' patch to the loader (MIT, see THIRD_PARTY_NOTICES.md).
+const IMAGE_NT_HEADERS64* scanLayoutBody(const uint8_t* hdr, size_t fileSize, bool asFile) {
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
+    if (asFile && static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > fileSize) return nullptr;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+    g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
+    g_slotW = importSlot(hdr, fileSize, asFile, "CreateFileW");
+    g_slot2 = importSlot(hdr, fileSize, asFile, "CreateFile2");
+    return nt;
+}
+
+const IMAGE_NT_HEADERS64* scanLayout(const uint8_t* hdr, size_t fileSize, bool asFile) {
+#ifdef _MSC_VER
+    __try {
+        return scanLayoutBody(hdr, fileSize, asFile);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+#else
+    return scanLayoutBody(hdr, fileSize, asFile);
+#endif
+}
+
 void readLayout(const uint8_t* mapped) {
     std::wstring line = processCommandLine();
     logf(L"command line: %s", line.c_str());
@@ -597,10 +625,16 @@ void readLayout(const uint8_t* mapped) {
             }
         }
     }
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
-    g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
-    g_slotW = importSlot(hdr, fileSize, asFile, "CreateFileW");
-    g_slot2 = importSlot(hdr, fileSize, asFile, "CreateFile2");
+    const IMAGE_NT_HEADERS64* nt = scanLayout(hdr, fileSize, asFile);
+    if (!nt) {
+        // the headers don't hold or reading them faulted: nothing is hooked and the game runs on its own archives
+        logf(L"the executable's headers do not read: nothing hooked");
+        g_entryRva = g_slotW = g_slot2 = 0;
+        if (fileView) UnmapViewOfFile(fileView);
+        if (hMap) CloseHandle(hMap);
+        if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
+        return;
+    }
     logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
     g_sigRva = findCode(mapped, kSigCheck, sizeof kSigCheck);
     if (!g_sigRva && asFile) {

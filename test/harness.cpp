@@ -12,6 +12,7 @@
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
 // from this process's command line) and also opens the files by their full paths, as Larp and VODKA do.
 #include <windows.h>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -158,9 +159,37 @@ static int checkVodka(const std::wstring& dir) {
     return ok ? 0 : 1;
 }
 
+// harness.exe --badexe <folder with vicerpf_mods.dll and larp-image-test.dll> <folder>\game\bad.exe: the title's .exe
+// on the command line is damaged (its e_lfanew points far past the file's end). The loader must not fault reading it:
+// it hooks nothing, says so in its log, and the title opens its own common.rpf, not the rebuilt one.
+static int checkBadExe(const std::wstring& dir, const wchar_t* exe) {
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    std::wstring image = dir + sep + L"larp-image-test.dll";
+    if (!CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to %S\n", exe); return 1; }
+    HANDLE h = CreateFileW(exe, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    LONG past = 0x7FFFFF00;
+    DWORD n = 0;
+    SetFilePointer(h, offsetof(IMAGE_DOS_HEADER, e_lfanew), nullptr, FILE_BEGIN);
+    WriteFile(h, &past, sizeof past, &n, nullptr);
+    CloseHandle(h);
+    std::wstring log = dir + sep + L"vicerpf_mods.log";
+    if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
+    HMODULE game = LoadLibraryW(image.c_str());
+    if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
+    SetCurrentDirectoryW((dir + sep + L"game").c_str());
+    using Open = HANDLE (*)(const wchar_t*);
+    std::string a = first(reinterpret_cast<Open>(GetProcAddress(game, "openIt"))(L"common.rpf"));
+    bool said = logLines(log, "the executable's headers do not read: nothing hooked") == 1;
+    bool ok = a == "ORIG" && said;
+    printf("%s: with a damaged .exe, the game ran, common.rpf read %s, the log %s\n", ok ? "PASS" : "FAIL", a.c_str(), said ? "says nothing was hooked" : "does NOT say nothing was hooked");
+    return ok ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
+    if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";

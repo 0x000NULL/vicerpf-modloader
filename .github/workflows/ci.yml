@@ -26,3 +26,5 @@ jobs:
           }
           # a mods folder on a real drive G: under VODKA (G: is made for the test; skipped where it is in use)
           $o = & "$d\harness.exe" --vodka $d; $o; if ($LASTEXITCODE -or "$o" -notlike 'PASS*') { exit 1 }
+          # a damaged .exe on the command line: nothing hooked, no fault
+          & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
