@@ -305,6 +305,36 @@ using Create2 = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, DWORD, void*);
 using Read = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, void*, PVOID, ULONG, PLARGE_INTEGER, PULONG);
 CreateW g_createW = nullptr;
 Create2 g_create2 = nullptr;
+
+// A rebuilt file on drive G: is opened with Windows' own CreateFileW, not the one the title was given. The title opens
+// its own files as G:\..., and VODKA's CreateFileW turns every G:\ path into one below the game folder, so a mods
+// folder on a real drive G: was looked for there and not found (error 3). The path also goes by the drive's volume
+// (\\?\Volume{...}\) when it has one. Rebuilt files elsewhere still go through the title's CreateFileW, as the layers'
+// DirectStorage expects. This follows VicePeds' patch to the loader (MIT, see THIRD_PARTY_NOTICES.md).
+CreateW g_realCreateW = nullptr;
+Create2 g_realCreate2 = nullptr;
+std::once_flag g_realOnce;
+std::wstring g_volumeG;  // \\?\Volume{...}\ of a real drive G:, when there is one
+
+void findReal() {
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    g_realCreateW = reinterpret_cast<CreateW>(GetProcAddress(kb, "CreateFileW"));
+    g_realCreate2 = reinterpret_cast<Create2>(GetProcAddress(kb, "CreateFile2"));
+    wchar_t vol[MAX_PATH];
+    if (GetVolumeNameForVolumeMountPointW(L"G:\\", vol, MAX_PATH)) g_volumeG = vol;
+    logf(L"rebuilt files on drive G: open through Windows' own CreateFileW%s%s", g_volumeG.empty() ? L"" : L", by its volume ", g_volumeG.c_str());
+}
+
+// A rebuilt file on drive G:: the path to open it by (through the volume when there is one), and Windows' own
+// CreateFileW and CreateFile2 found. Null for any other file.
+const wchar_t* onDriveG(const wchar_t* mod) {
+    if (!mod || towupper(mod[0]) != L'G' || mod[1] != L':' || mod[2] != L'\\') return nullptr;
+    std::call_once(g_realOnce, findReal);
+    if (g_volumeG.empty()) return mod;
+    thread_local std::wstring out;
+    out = g_volumeG + (mod + 3);
+    return out.c_str();
+}
 Read g_read = nullptr;
 using Close = BOOL(WINAPI*)(HANDLE);
 Close g_close = nullptr;
@@ -393,7 +423,9 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
     const wchar_t* mod = modFor(path, access);
     // rebuilt archives are shared for writing: vicerpf mod live writes same-size edits into them
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
-    HANDLE h = g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
+    const wchar_t* onG = onDriveG(mod);
+    HANDLE h = onG && g_realCreateW ? g_realCreateW(onG, access, modShare, sa, disp, flags, tmpl)
+                                    : g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
     if (fallBack(h, mod, path)) return g_createW(path, access, share, sa, disp, flags, tmpl);
     remember(h, mod);
     return h;
@@ -402,7 +434,8 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
     const wchar_t* mod = modFor(path, access);
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
-    HANDLE h = g_create2(mod ? mod : path, access, modShare, disp, params);
+    const wchar_t* onG = onDriveG(mod);
+    HANDLE h = onG && g_realCreate2 ? g_realCreate2(onG, access, modShare, disp, params) : g_create2(mod ? mod : path, access, modShare, disp, params);
     if (fallBack(h, mod, path)) return g_create2(path, access, share, disp, params);
     remember(h, mod);
     return h;

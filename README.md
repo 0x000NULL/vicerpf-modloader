@@ -172,6 +172,12 @@ before they hook the entry themselves: bbc-mods' `xinput1_4.dll` loaded nothing 
 of any other shape is hooked as before. This comes from VicePeds' patch to the loader (MIT, see
 `THIRD_PARTY_NOTICES.md`); thanks to VicePeds for finding it.
 
+A mods folder on a real drive G: works under VODKA too. The title opens its own files as `G:\...`, and VODKA's
+`CreateFileW` turns every `G:\` path into one below the game folder, so a rebuilt file on drive G: wasn't found
+(error 3). A rebuilt file on drive G: is now opened with Windows' own `CreateFileW`, by the drive's volume path
+(`\\?\Volume{...}\`) when it has one. Rebuilt files on other drives still go through the title's `CreateFileW`, as
+before. This also comes from VicePeds' patch.
+
 ## The archive signature
 
 Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is set (`mov al,[rdx+8]; test al,1;
@@ -246,6 +252,9 @@ DLL named `victory-image-test.dll`. What it checks:
   type, key and index, and keep to `max`
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
+- with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` from `fakevodka.dll`, which sends
+  every `G:\` path below the game folder, as VODKA's does: `G:\common.rpf` has to read the rebuilt copy on G:.
+  It's skipped where G: is in use already, and CI requires it to pass
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The
