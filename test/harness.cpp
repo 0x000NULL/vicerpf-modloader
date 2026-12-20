@@ -106,6 +106,31 @@ static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
     return ok ? 0 : 1;
 }
 
+// Whether the 18 bytes at the entry point of the image loaded from `path` are the file's, and in the title's shape
+// (sub rsp,28h; call; add rsp,28h; jmp), so a check of them proves the loader hooked the start-up behind them.
+static bool entryKept(HMODULE mod, const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    unsigned char head[0x1000] = {}, code[18] = {};
+    DWORD n = 0;
+    bool ok = ReadFile(h, head, sizeof head, &n, nullptr) && n == sizeof head;
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(head);
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(head + dos->e_lfanew);
+    DWORD rva = nt->OptionalHeader.AddressOfEntryPoint;
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    ok = ok && rva;
+    for (WORD i = 0; ok && i < nt->FileHeader.NumberOfSections; i++) {
+        if (rva < sec[i].VirtualAddress || rva >= sec[i].VirtualAddress + sec[i].SizeOfRawData) continue;
+        SetFilePointer(h, sec[i].PointerToRawData + rva - sec[i].VirtualAddress, nullptr, FILE_BEGIN);
+        ok = ReadFile(h, code, sizeof code, &n, nullptr) && n == sizeof code;
+        break;
+    }
+    CloseHandle(h);
+    static const unsigned char shape[] = {0x48, 0x83, 0xEC, 0x28, 0xE8}, tail[] = {0x48, 0x83, 0xC4, 0x28, 0xE9};
+    return ok && memcmp(code, shape, 5) == 0 && memcmp(code + 9, tail, 5) == 0 &&
+           memcmp(reinterpret_cast<const unsigned char*>(mod) + rva, code, sizeof code) == 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
@@ -285,7 +310,9 @@ int wmain(int argc, wchar_t** argv) {
               (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk;
+    // the entry point's bytes as the file has them, and the start-up behind it hooked instead
+    bool entryOk = entryKept(game, image) && logLines(log, "left as it is; the start-up it goes on to, at ") == 1;
+    bool ok = entryOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
@@ -294,6 +321,7 @@ int wmain(int argc, wchar_t** argv) {
            loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
     if (rescan) printf("; after a rescan: a new file read %s, a removed one read %s", rl, rv);
     printf("; streaming registered: %s; vicerpf_stream_files %s: %s", registered.c_str(), listOk ? "right" : "WRONG", listed.c_str());
+    printf("; the entry point's bytes %s", entryOk ? "kept" : "CHANGED (or the start-up not hooked)");
     printf("\n");
     return ok ? 0 : 1;
 }

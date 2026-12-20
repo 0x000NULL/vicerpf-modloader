@@ -21,7 +21,14 @@ else()
 endif()
 
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)
-add_library(fakegame SHARED test/fakegame.cpp)
+if(MSVC)
+  # its entry point in the title's shape (test/entry.asm), which the loader must leave as it is
+  enable_language(ASM_MASM)
+  add_library(fakegame SHARED test/fakegame.cpp test/entry.asm)
+  target_link_options(fakegame PRIVATE /ENTRY:fakeStart)
+else()
+  add_library(fakegame SHARED test/fakegame.cpp)
+endif()
 set_target_properties(fakegame PROPERTIES OUTPUT_NAME "victory-image-test")
 # the same stand-in under the names larp and darner give the title (harness.exe <folder> larp-image-test.dll)
 add_custom_command(TARGET fakegame POST_BUILD

@@ -165,6 +165,13 @@ is the one the title imports. A layer that renames the copy is still found. The 
 CodeView record, `game_<platform>_master.pdb`. On a PC build the title is the process's own exe and is bound before
 any mod loads, so it hooks right away. That hasn't been tried, since there's no PC build.
 
+The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
+a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The
+loader hooks that start-up and leaves the 14 bytes at the entry point as they are. Other loaders check those bytes
+before they hook the entry themselves: bbc-mods' `xinput1_4.dll` loaded nothing when they had changed. An entry point
+of any other shape is hooked as before. This comes from VicePeds' patch to the loader (MIT, see
+`THIRD_PARTY_NOTICES.md`); thanks to VicePeds for finding it.
+
 ## The archive signature
 
 Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is set (`mov al,[rdx+8]; test al,1;
@@ -237,6 +244,8 @@ DLL named `victory-image-test.dll`. What it checks:
   (a line with another size) patched again
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
   type, key and index, and keep to `max`
+- the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
+  start-up it jumps to has to be hooked instead
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

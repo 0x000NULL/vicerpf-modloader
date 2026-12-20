@@ -1015,7 +1015,20 @@ void hookFiles() {
     }
 }
 
-// The title's entry point: its imports are bound by now.
+// Where to hook to run once the imports are bound. The title's entry point is MSVC's mainCRTStartup: sub rsp,28h;
+// call (the security cookie); add rsp,28h; jmp to the C runtime's start-up. That start-up is hooked and the entry
+// point's own bytes are left alone: bbc-mods' xinput1_4.dll compares those 14 bytes as the layer maps the image and
+// quietly loads nothing when they differ (VicePeds issue 5; this follows VicePeds' patch to the loader, MIT, see
+// THIRD_PARTY_NOTICES.md). Any other shape: the entry point itself.
+uint8_t* startOf(uint8_t* entry) {
+    static const uint8_t head[] = {0x48, 0x83, 0xEC, 0x28, 0xE8}, tail[] = {0x48, 0x83, 0xC4, 0x28, 0xE9};
+    if (memcmp(entry, head, sizeof head) != 0 || memcmp(entry + 9, tail, sizeof tail) != 0) return entry;
+    int32_t rel;
+    memcpy(&rel, entry + 14, sizeof rel);
+    return entry + 18 + rel;
+}
+
+// The title's entry point, or the start-up it goes on to: its imports are bound by now.
 void* hkEntry(void* a, void* b, void* c, void* d) {
     hookFiles();
     return g_entry(a, b, c, d);
@@ -1095,10 +1108,12 @@ void install(uint8_t* base, bool bound = false) {
     hookStreams(base);
     if (g_index.load()) CloseHandle(CreateThread(nullptr, 0, watchLoose, nullptr, 0, nullptr));
     if (bound) return hookFiles();
-    void* entry = base + g_entryRva;
-    MH_STATUS st = MH_CreateHook(entry, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
-    if (st == MH_OK) st = MH_EnableHook(entry);
-    logf(L"entry point at %p: %S", entry, MH_StatusToString(st));
+    uint8_t* entry = base + g_entryRva;
+    uint8_t* at = startOf(entry);
+    MH_STATUS st = MH_CreateHook(at, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
+    if (st == MH_OK) st = MH_EnableHook(at);
+    if (at == entry) logf(L"entry point at %p: %S", entry, MH_StatusToString(st));
+    else logf(L"entry point at %p left as it is; the start-up it goes on to, at %p: %S", entry, at, MH_StatusToString(st));
 }
 
 struct UNICODE_STR { USHORT Length, MaximumLength; PWSTR Buffer; };
