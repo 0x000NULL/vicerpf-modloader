@@ -1,0 +1,3 @@
+LIBRARY fakevodka
+EXPORTS
+    CreateFileW=fakeCreateFileW

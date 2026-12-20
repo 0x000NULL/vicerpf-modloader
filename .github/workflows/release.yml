@@ -25,6 +25,8 @@ jobs:
             # loose files: read through GetDevice with the check left on; a loose archive turns it off
             foreach ($l in 'files', 'archive', 'rescan', 'stream') { $env:HARNESS_LOOSE = $l; $env:HARNESS_SIGNED = 'all'; & "$d\harness.exe" $d "$img-image-test.dll"; $c = $LASTEXITCODE; $env:HARNESS_LOOSE = $null; $env:HARNESS_SIGNED = $null; if ($c) { exit 1 } }
           }
+          # a mods folder on a real drive G: under VODKA (G: is made for the test; skipped where it is in use)
+          $o = & "$d\harness.exe" --vodka $d; $o; if ($LASTEXITCODE -or "$o" -notlike 'PASS*') { exit 1 }
       - name: the DLL and its SHA-256
         shell: pwsh
         run: |

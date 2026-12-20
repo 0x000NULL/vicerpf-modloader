@@ -34,4 +34,15 @@ set_target_properties(fakegame PROPERTIES OUTPUT_NAME "victory-image-test")
 add_custom_command(TARGET fakegame POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fakegame> $<TARGET_FILE_DIR:fakegame>/larp-image-test.dll
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fakegame> $<TARGET_FILE_DIR:fakegame>/darner-image-test.dll)
+# VODKA's stand-in: the title imports CreateFileW from fakevodka.dll, which sends every G:\ path below the game folder
+# (harness.exe --vodka <folder>)
+add_library(fakevodka SHARED test/fakevodka.cpp test/fakevodka.def)
+if(MSVC)
+  add_library(fakegame_vodka SHARED test/fakegame.cpp test/entry.asm)
+  target_link_options(fakegame_vodka PRIVATE /ENTRY:fakeStart)
+else()
+  add_library(fakegame_vodka SHARED test/fakegame.cpp)
+endif()
+set_target_properties(fakegame_vodka PROPERTIES OUTPUT_NAME "larp-image-vodka")
+target_link_libraries(fakegame_vodka PRIVATE fakevodka)  # before kernel32.lib, so CreateFileW is fakevodka's
 add_executable(harness test/harness.cpp)

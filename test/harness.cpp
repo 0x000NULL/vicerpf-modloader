@@ -131,9 +131,37 @@ static bool entryKept(HMODULE mod, const std::wstring& path) {
            memcmp(reinterpret_cast<const unsigned char*>(mod) + rva, code, sizeof code) == 0;
 }
 
+// harness.exe --vodka <folder with vicerpf_mods.dll and larp-image-vodka.dll>: the mods folder on a real drive G:
+// under VODKA, whose CreateFileW (the title's import, fakevodka.dll here) turns every G:\ path into one below the game
+// folder. The folder is made drive G: for this test, the loader loaded from G:\, and the title opens G:\common.rpf:
+// the rebuilt G:\rpf\common.rpf has to be read, not the game's. Skipped where drive G: is in use already.
+static int checkVodka(const std::wstring& dir) {
+    const std::wstring g = L"G:";
+    if (GetDriveTypeW((g + sep).c_str()) != DRIVE_NO_ROOT_DIR) { printf("SKIP: drive %S is in use here\n", g.c_str()); return 0; }
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
+    if (!DefineDosDeviceW(0, g.c_str(), dir.c_str())) { printf("FAIL: could not make drive %S (error %lu)\n", g.c_str(), GetLastError()); return 1; }
+    SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
+    std::string a = "not opened", b = "not opened";
+    if (LoadLibraryW((g + sep + L"vicerpf_mods.dll").c_str())) {
+        if (HMODULE game = LoadLibraryW((dir + sep + L"larp-image-vodka.dll").c_str())) {
+            using Open = HANDLE (*)(const wchar_t*);
+            auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
+            a = first(open((g + sep + L"common.rpf").c_str()));
+            b = first(open((g + sep + L"other.rpf").c_str()));
+        }
+    }
+    DefineDosDeviceW(DDD_REMOVE_DEFINITION, g.c_str(), nullptr);
+    bool ok = a == "MOD" && b == "OTHER";
+    printf("%s: with the mods folder on drive %S under VODKA, common.rpf read %s, other.rpf read %s\n", ok ? "PASS" : "FAIL", g.c_str(), a.c_str(), b.c_str());
+    return ok ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
+    if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
