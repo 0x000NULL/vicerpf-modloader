@@ -5,11 +5,12 @@ to the game install.
 
 Layers it has run under in the game (Xbox 1.0.2.1):
 
-- larp: last on 2026-12-20 (the loader of v0.2.4's header guard, three rebuilt models read; the entry point left as
-  it is). Before that 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
+- larp: last on 2026-12-21 (the loader of v0.2.5, a loose streamed model registered). Before that 2026-12-20 (the header
+  guard of v0.2.4, three rebuilt models read; the entry point left as it is) and 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
   models read, no failed reads).
 - VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
-- VODKA: 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
+- VODKA: 2026-12-21 (0.8.1, the loader of v0.2.5, a loose streamed model registered; v0.2.4 crashed on the same file).
+  Before that 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
 
 darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
 the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
@@ -37,7 +38,8 @@ This repo was split out of [vicerpf](https://github.com/0x000NULL/vicerpf) on 20
    `larp-image-test.dll` and `darner-image-test.dll`). CI runs the same on every push.
 3. A release is a tag `vX.Y.Z`. The release workflow builds `vicerpf_mods.dll`, writes its SHA-256 to
    `vicerpf_mods.dll.sha256`, and attests both files with GitHub's build provenance. Check a download with
-   `gh attestation verify vicerpf_mods.dll --repo 0x000NULL/vicerpf-modloader`.
+   `gh attestation verify vicerpf_mods.dll --repo 0x000NULL/vicerpf-modloader`. From v0.2.5 on the DLL is also signed
+   (Properties, Digital Signatures).
 
 MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
