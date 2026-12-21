@@ -5,8 +5,9 @@ to the game install.
 
 Layers it has run under in the game (Xbox 1.0.2.1):
 
-- larp: last on 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its
-  three changed models read, no failed reads).
+- larp: last on 2026-12-20 (the loader of v0.2.4's header guard, three rebuilt models read; the entry point left as
+  it is). Before that 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
+  models read, no failed reads).
 - VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
 - VODKA: 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
 
@@ -206,14 +207,14 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1 under VIctory.
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last two under larp.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
 - 2026-12-02: two launches crashed on resources written by the old writer (vicerpf up to 0.2.1). A later launch that
   day, with data.rpf, audio.rpf and textures.rpf rebuilt by the current writer, ran for about 13 minutes with 813,549
   DirectStorage requests, and none failed. The game read the rebuilt text table, PSIN file and texture dictionaries,
-  and drew a texture that was edited while it ran. [Mods](../../docs/REFERENCE.md#mods) has the details and what
-  wasn't shown.
+  and drew a texture that was edited while it ran. [Mods](https://github.com/0x000NULL/vicerpf/blob/main/docs/REFERENCE.md#mods) has the
+  details and what wasn't shown.
 - A fourth launch, on archives rebuilt by `mod install` of two mods, stayed on the start screen because the screen
   was locked. It had 9,767 requests and none failed, and both mods' texts and the edited PSIN values were in the
   game's memory.
