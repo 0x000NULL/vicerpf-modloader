@@ -149,7 +149,9 @@ extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
     auto c = static_cast<FakeCollection*>(getCollectionImpl(nullptr, handle));
     g_registered += (c == &g_raw ? "raw:" : "arc:") + stemOf(fileOf(c, handle)) + " ";
     *out = ++g_registerCount;
-    return out;
+    // The game's RegisterStreamingFile returns nothing: rax is what its last call left, 0xFFFFFFFF after a loose
+    // (raw streamer) file under VODKA (vicerpf-modloader issue #2). The index is only in *out.
+    return c == &g_raw ? reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(0xFFFFFFFF)) : nullptr;
 }
 // The archive's three files registered, as the game does when it mounts one; what got registered, in order.
 extern "C" __declspec(dllexport) const char* registerArchive() {

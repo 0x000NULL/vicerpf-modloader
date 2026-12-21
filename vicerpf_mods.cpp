@@ -989,10 +989,12 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
             }
         }
     }
-    uint32_t* r = g_register(out, handle);
+    // the game's RegisterStreamingFile returns nothing (rax is left over, 0xFFFFFFFF after a raw streamer file under
+    // VODKA: issue #2): the streaming index is in *out
+    g_register(out, handle);
     if (type != 0xFF) {
         std::lock_guard<std::mutex> lock(g_streamLock);
-        if (swapped && r) swapped->index = *r;
+        if (swapped) swapped->index = *out;
         const ULONGLONG now = GetTickCount64();
         for (auto& f : g_stream) {
             if (!f.ready || f.added || f.stock) continue;
@@ -1006,7 +1008,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
         }
         g_lastOfType[type] = now;
     }
-    return r;
+    return out;
 }
 
 // The loose streamed files the game registered, for plugins (ViceHook lists the clip dictionaries, type 67): the layout is
