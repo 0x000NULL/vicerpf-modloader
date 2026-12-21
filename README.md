@@ -173,8 +173,9 @@ before they hook the entry themselves: bbc-mods' `xinput1_4.dll` loaded nothing 
 of any other shape is hooked as before. This comes from VicePeds' patch to the loader (MIT, see
 `THIRD_PARTY_NOTICES.md`); thanks to VicePeds for finding it.
 
-A mods folder on a real drive G: works under VODKA too. The title opens its own files as `G:\...`, and VODKA's
-`CreateFileW` turns every `G:\` path into one below the game folder, so a rebuilt file on drive G: wasn't found
+A mods folder on a real drive G: is meant to work under VODKA too. The harness checks it with a VODKA stand-in (a
+drive G: and VODKA's path rewrite). It has not been run in the game under VODKA yet. The title opens its own files as
+`G:\...`, and VODKA's `CreateFileW` turns every `G:\` path into one below the game folder, so a rebuilt file on drive G: wasn't found
 (error 3). A rebuilt file on drive G: is now opened with Windows' own `CreateFileW`, by the drive's volume path
 (`\\?\Volume{...}\`) when it has one. Rebuilt files on other drives still go through the title's `CreateFileW`, as
 before. This also comes from VicePeds' patch.
