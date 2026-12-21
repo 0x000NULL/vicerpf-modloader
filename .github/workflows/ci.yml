@@ -9,6 +9,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # the README against the repo: links, paths, tables, the environment variables and the struct size it names
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/doccheck.py selftest
+      - run: python tools/doccheck.py
       - run: |
           cmake -S . -B build -A x64
           cmake --build build --config Release

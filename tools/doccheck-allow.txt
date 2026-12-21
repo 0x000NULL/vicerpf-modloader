@@ -1,0 +1,1 @@
+# Things the docs name that doccheck should not complain about: `kind name  why`, kind path.
