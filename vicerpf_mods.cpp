@@ -1263,6 +1263,16 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     GetModuleFileNameW(inst, path, MAX_PATH);
     g_dir = path;
     g_dir.resize(g_dir.find_last_of(L"/\x5C"));
+    // a second copy (two file names in the mods folder) would hook the game again and start the log over: it stands down
+    wchar_t once[48];
+    swprintf(once, 48, L"Local\\vicerpf_mods_%lu", GetCurrentProcessId());
+    if (CreateMutexW(nullptr, FALSE, once) && GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (FILE* f = _wfsopen((g_dir + kSep + L"vicerpf_mods-second-copy.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO)) {
+            fwprintf(f, L"%s did nothing: another copy of vicerpf_mods is loaded already. Keep one in the mods folder.\n", path);
+            fclose(f);
+        }
+        return TRUE;
+    }
     g_log = _wfsopen((g_dir + kSep + L"vicerpf_mods.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
     findMods(g_dir + kSep + L"rpf", L"", g_mods);
     logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());

@@ -140,6 +140,10 @@ refuse a loader with another layout.
 `mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`
 and `.ttpf` the game opens (the first 400).
 
+Keep one copy of the loader in the mods folder. A second copy under another name (`vicerpf_mods-0.2.4.dll` beside
+`vicerpf_mods.dll`) does nothing and writes `mods\vicerpf_mods-second-copy.log` to say so. Up to v0.2.4 it hooked
+the game again and started this log over, so the log said things the first copy had not done.
+
 It also records every read of a rebuilt archive, with its offset and length (the first 200,000). It hooks
 `NtReadFile`, which `ReadFile` calls, so it sees larp's DirectStorage reads too: larp opens the files through the
 title's `CreateFileW`, gives each read a handle of its own with `ReOpenFile` (hooked, so the new handle counts as
@@ -274,6 +278,9 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
   line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes
   here
+- with `--twice`, a second copy of the loader is loaded under another name: it has to do nothing and say so in
+  `vicerpf_mods-second-copy.log`, the first copy's log has to keep its start, and `common.rpf` has to read the
+  rebuilt copy
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

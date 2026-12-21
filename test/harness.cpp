@@ -186,11 +186,34 @@ static int checkBadExe(const std::wstring& dir, const wchar_t* exe) {
     return ok ? 0 : 1;
 }
 
+// harness.exe --twice <folder with vicerpf_mods.dll and larp-image-test.dll>: a second copy of the loader under another
+// name (vicerpf_mods-0.2.4.dll beside vicerpf_mods.dll) must stand down: the first one's log keeps its start, the second
+// writes vicerpf_mods-second-copy.log, and the game still reads the rebuilt common.rpf.
+static int checkTwice(const std::wstring& dir) {
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    std::wstring one = dir + sep + L"vicerpf_mods.dll", two = dir + sep + L"vicerpf_mods-copy.dll";
+    if (!CopyFileW(one.c_str(), two.c_str(), FALSE)) { printf("FAIL: could not copy the loader\n"); return 1; }
+    if (!LoadLibraryW(one.c_str()) || !LoadLibraryW(two.c_str())) { printf("FAIL: a loader copy did not load\n"); return 1; }
+    HMODULE game = LoadLibraryW((dir + sep + L"larp-image-test.dll").c_str());
+    if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
+    SetCurrentDirectoryW((dir + sep + L"game").c_str());
+    using Open = HANDLE (*)(const wchar_t*);
+    std::string a = first(reinterpret_cast<Open>(GetProcAddress(game, "openIt"))(L"common.rpf"));
+    bool kept = logLines(dir + sep + L"vicerpf_mods.log", " rebuilt files under ") == 1;
+    bool said = logLines(dir + sep + L"vicerpf_mods-second-copy.log", "did nothing: another copy of vicerpf_mods is loaded already") == 1;
+    bool ok = a == "MOD" && kept && said;
+    printf("%s: with two loader copies, common.rpf read %s, the first log %s, the second copy %s\n", ok ? "PASS" : "FAIL", a.c_str(),
+           kept ? "kept its start" : "LOST its start", said ? "said it did nothing" : "did NOT say it did nothing");
+    return ok ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
