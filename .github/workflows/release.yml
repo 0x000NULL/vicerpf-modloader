@@ -9,6 +9,8 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    # the signing app's federated credential trusts this environment, since a tag name can't be matched by pattern
+    environment: release
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -29,6 +31,34 @@ jobs:
           $o = & "$d\harness.exe" --vodka $d; $o; if ($LASTEXITCODE -or "$o" -notlike 'PASS*') { exit 1 }
           # a damaged .exe on the command line: nothing hooked, no fault
           & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
+          # two loader copies in one mods folder: the second stands down
+          & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
+      # Signed with Azure Artifact Signing once the repo variable ARTIFACT_SIGNING_ACCOUNT is set (with the variables
+      # ARTIFACT_SIGNING_ENDPOINT and ARTIFACT_SIGNING_PROFILE and the secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and
+      # AZURE_SUBSCRIPTION_ID); until then the DLL goes out unsigned, as before. Signed before it is hashed and attested.
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\build\Release\vicerpf_mods.dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: check the signature
+        if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature build\Release\vicerpf_mods.dll
+          if ($s.Status -ne 'Valid') { throw "vicerpf_mods.dll is not signed: $($s.Status) $($s.StatusMessage)" }
+          "signed by $($s.SignerCertificate.Subject)"
       - name: the DLL and its SHA-256
         shell: pwsh
         run: |
