@@ -62,6 +62,7 @@ tried in the game yet.
 The rebuilt files are listed once, when the loader is loaded. One of them might not open later, because an uninstall
 or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
 so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
+An `.rpf` that is empty or starts with zeros, as a copy that stopped leaves, isn't used at all, and the log says so.
 
 ## Loose files
 
@@ -70,6 +71,9 @@ Nothing gets rebuilt. The game reads them where it would have read its own.
 
 - `mods\loose\mymod\common\data\version.txt` is read in place of `common:/data/version.txt`, which is inside
   `common.rpf`. Any of the game's mounts works the same way: `common`, `platform`, `update`.
+- An archive the game mounts through a changeset (weapon metadata, the language archives) can't be loose. The game
+  crashes at start, even with its own file. Put those in a rebuilt archive in `rpf\`. The log has a line for each
+  loose `.rpf` under `platform`.
 - `mods\loose\mymod\g\common.rpf` is a whole file below the game folder. It's opened in place of the game's
   `common.rpf` the same way a rebuilt one in `rpf\` is.
 - When two mods have the same file, the one whose folder name comes first wins and the log names the other. A file in
@@ -88,7 +92,10 @@ and the log says so. Whole files below the game folder still work then.
 
 Loose files don't need the signature switch, because they're read from disk and not out of an archive. The check
 stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths are 255 bytes at most, so a file whose
-full path is longer is left out and logged.
+full path is longer is left out and logged. That goes for the streamed files below too.
+
+Under VODKA, loose files don't work from a real drive G: yet, apart from whole files in `loose\<mod>\g\`. Keep the mods
+folder on another drive.
 
 Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan` and `stream`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
@@ -153,9 +160,9 @@ refuse a loader with another layout.
 `mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`
 and `.ttpf` the game opens (the first 400).
 
-Keep one copy of the loader in the mods folder. A second copy under another name (`vicerpf_mods-0.2.4.dll` beside
-`vicerpf_mods.dll`) does nothing and writes `mods\vicerpf_mods-second-copy.log` to say so. Up to v0.2.4 it hooked
-the game again and started this log over, so the log said things the first copy had not done.
+Keep one copy of the loader in the mods folder. From v0.2.5 on, a second copy under another name does nothing and writes
+`mods\vicerpf_mods-second-copy.log` to say so. A copy of v0.2.4 or older doesn't know to stand down: it hooks the game
+again beside the new one and starts this log over. Delete old copies, whatever they are called.
 
 It also records every read of a rebuilt archive, with its offset and length (the first 200,000). It hooks
 `NtReadFile`, which `ReadFile` calls, so it sees larp's DirectStorage reads too: larp opens the files through the
@@ -282,6 +289,7 @@ DLL named `victory-image-test.dll`. What it checks:
 - `GetFileAttributesW` and `GetFileAttributesExW` have to give the rebuilt copy's attributes, size and times, also for
   `added\new.rpf`, which only the mods folder has. For a file that is nowhere, a folder and the game's own files they
   have to give what Windows gives, with its last error. None of it may be logged as an open
+- `third.rpf`, whose rebuilt copy is empty, has to read the game's own or the loose one
 - the stand-in's copy of the signature switch has to be patched; with `HARNESS_SIGNED=all`, which lists the
   rebuilt archives in `rpf\vicerpf-signed.txt`, it has to be left as it is, and with `HARNESS_SIGNED=stale`
   (a line with another size) patched again

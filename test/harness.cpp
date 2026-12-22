@@ -338,6 +338,10 @@ int wmain(int argc, wchar_t** argv) {
     struct { const wchar_t* name; const char* bytes; DWORD size; } const refusedFiles[] = {
         {L"prop_ver.zdr", otherVersion, sizeof otherVersion - 1}, {L"prop_wrong.zdr", otherVersion, sizeof otherVersion - 1},
         {L"prop_res.zdr", "PLAIN", 5}, {L"prop_empty.zdr", "", 0}, {L"late_d.zld", "STREAM", 6}};
+    // a path of more than 255 bytes (100 two-byte letters): the game would cut it
+    const std::wstring longStream = sdir + std::wstring(100, L'\u00e9') + sep + L"prop_long.zdr";
+    DeleteFileW(longStream.c_str());
+    if (stream && !put(longStream, "STREAM")) { printf("FAIL: could not write prop_long.zdr\n"); return 1; }
     for (auto& f : refusedFiles) {
         DeleteFileW((sdir + f.name).c_str());
         if (!stream) continue;
@@ -353,6 +357,7 @@ int wmain(int argc, wchar_t** argv) {
         if (loose[0] && (!f.archive || looseArchive)) put(f.path, f.text);
     }
     put(dir + sep + L"game" + sep + L"third.rpf", "ORIG3");
+    put(dir + sep + L"rpf" + sep + L"third.rpf", "");  // a copy that stopped: the loose one or the game's own is read
     bool wantOff = wcscmp(mode, L"all") != 0 || looseArchive;
     std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
     const wchar_t* exe = argc > 3 ? argv[3] : nullptr;
@@ -496,8 +501,10 @@ int wmain(int argc, wchar_t** argv) {
     } else {
         looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
     }
+    looseOk = looseOk && logLines(log, "third.rpf: not used: it is empty") == 1;
     looseOk = looseOk && registered == wantRegistered && firstOk &&
-              (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
+              (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
+                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1 &&
                            logLines(log, "prop_empty.zdr: not used: it is empty") == 1 &&

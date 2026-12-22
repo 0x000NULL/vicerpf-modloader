@@ -63,6 +63,21 @@ bool endsWith(const std::wstring& s, const wchar_t* tail) {
     return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
 }
 
+// Why `file` can't be the archive its name says it is, empty when nothing is wrong or it isn't an .rpf: a copy that stopped
+// leaves an empty file, or one of the full size that is all zeros. Only the start is read, so most cut copies pass.
+std::wstring archiveProblem(const std::wstring& file) {
+    if (!endsWith(lower(file), L".rpf")) return {};
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};  // the game gets its own when it does not open then either (fallBack)
+    char start[4] = {};
+    DWORD got = 0;
+    const bool ok = ReadFile(f, start, sizeof start, &got, nullptr);
+    CloseHandle(f);
+    if (!ok) return {};
+    if (!got) return L"it is empty";
+    return got == sizeof start && !memcmp(start, "\0\0\0", sizeof start) ? L"it starts with zeros (a copy that stopped?)" : L"";
+}
+
 // Every file under `dir` (recursively), keyed by its path from the rpf folder, into OUT.
 void findMods(const std::wstring& dir, const std::wstring& rel, std::vector<std::pair<std::wstring, std::wstring>>& out) {
     WIN32_FIND_DATAW fd;
@@ -75,6 +90,8 @@ void findMods(const std::wstring& dir, const std::wstring& rel, std::vector<std:
             findMods(dir + kSep + n, rel + kSep + n, out);
         } else if (rel.empty() && lower(n) == L"vicerpf-signed.txt") {
             continue;  // vicerpf's list of the files it wrote in place (allSigned), not a file of the game
+        } else if (const std::wstring bad = archiveProblem(dir + kSep + n); !bad.empty()) {
+            logf(L"%s: not used: %s; the game's own is kept", (dir + kSep + n).c_str(), bad.c_str());
         } else {
             out.emplace_back(lower(rel + kSep + n), dir + kSep + n);
         }
@@ -155,11 +172,16 @@ void findLooseFiles(LooseIndex& idx, LooseMount* m, const std::wstring& dir, con
         // the game's FixName copies the whole path into 255 bytes
         if (strlen(m->dev.name) + key.size() - m->mount.size() - 2 >= 255) {
             logf(L"loose %S: path too long for the game (255 bytes), left out", key.c_str());
+        } else if (const std::wstring bad = archiveProblem(dir + kSep + n); !bad.empty()) {
+            logf(L"loose %S: not used: %s", key.c_str(), bad.c_str());
         } else if (archiveWaits(r, later)) {
         } else if (!idx.files.emplace(key, m).second) {
             logf(L"loose %S: %s has it too; the first mod's is used", key.c_str(), m->dir.c_str());
         } else if (endsWith(lower(r), L".rpf")) {
             idx.archives++;
+            if (!later && m->mount == "platform")
+                logf(L"loose %S: an archive the game mounts through a changeset (weapon metadata, a language) crashes it at start when "
+                     L"it is loose; if the game does not start, take this one out", key.c_str());
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -973,7 +995,9 @@ void findStreamFiles(const std::wstring& dir) {
         }
         bool taken = false;
         for (auto& s : g_stream) taken = taken || lower(s.file.substr(s.file.find_last_of(kSep) + 1)) == lower(n);
-        const std::wstring bad = taken ? std::wstring() : looseResourceProblem(dir + kSep + n);
+        // the game copies the path into 256 bytes: a longer one loses its extension, and so its type
+        const bool tooLong = utf8(dir + kSep + n).size() > 255;
+        const std::wstring bad = taken ? std::wstring() : tooLong ? L"path too long for the game (255 bytes)" : looseResourceProblem(dir + kSep + n);
         if (taken) logf(L"stream %s: an earlier mod has a file of that name; the first mod's is used", (dir + kSep + n).c_str());
         else if (!bad.empty()) logf(L"stream %s: not used: %s", (dir + kSep + n).c_str(), bad.c_str());
         else g_stream.push_back({dir + kSep + n, utf8(dir + kSep + n)});
