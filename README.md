@@ -106,6 +106,13 @@ one from the game's files, and `vicerpf mod pack --loose` writes the changed one
 archetype file from its `.xml`). The loader checks the header at start and leaves out a file whose header doesn't
 match its length. Compressed forms don't load: a deflated `.ztyp` crashed the game.
 
+A file the game can't use is left out, and the game keeps its own. The log says `not used` and why:
+
+- the file is empty
+- the game's file is a resource and the loose one is a plain file, or the other way around. A copy that was cut short
+  or an entry saved without `--loose` looks like that
+- the game refused it, because it was made for another version of the game. A new name is `not added` then
+
 How: the game registers each streamed file of an archive with `RegisterStreamingFile(out, handle)`. The loader puts
 every loose file into the game's raw streamer first, the way the game's own one-file registration does. The game then
 says each file's type, its 32-bit hash and the 64-bit key of its name. When an archive registers a file of the same
@@ -279,7 +286,8 @@ DLL named `victory-image-test.dll`. What it checks:
   rebuilt archives in `rpf\vicerpf-signed.txt`, it has to be left as it is, and with `HARNESS_SIGNED=stale`
   (a line with another size) patched again
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
-  type, key and index, and keep to `max`
+  type, key and index, and keep to `max`. An empty file, a plain file over a resource and a resource of another
+  version have to be left out, with the game's own registered
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from

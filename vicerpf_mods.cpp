@@ -897,7 +897,11 @@ const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48,
                                  0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
                                  0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D};
 // a collection's virtual functions (fiCollection), by vtable offset
-constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kCollectionId = 0x3D0 / 8;
+constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kIsResource = 0x308 / 8,
+              kCollectionId = 0x3D0 / 8;
+// the streaming index of a file the game did not register: its version is not the one the type's store reads (the low
+// 4 bits of its two size words), or there is no store for its type
+constexpr uint32_t kRefused = 0x0FFFFFFF;
 
 struct StreamFile {
     std::wstring file;
@@ -905,7 +909,8 @@ struct StreamFile {
     uint32_t handle = 0, type = 0xFF, hash = 0;
     uint64_t hash64 = 0;  // the 64-bit key of its name: what archives give models (their 32-bit hash is 0 there)
     uint32_t index = 0;   // the streaming index the game gave it when it last registered it
-    bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one)
+    bool resource = false;  // the game reads it as a resource (RSC8), not as a plain file
+    bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one) and not refused
 };
 // When the game last registered a file of each type (GetTickCount64): a loose file with no file of its name in the
 // game is added once its type has had none for kQuietMs, so a game file that comes later in the same burst is
@@ -941,6 +946,7 @@ std::wstring looseResourceProblem(const std::wstring& file) {
     const bool ok = ReadFile(f, h, sizeof(h), &got, nullptr) && GetFileSizeEx(f, &size);
     CloseHandle(f);
     if (!ok) return L"it can't be read";
+    if (!size.QuadPart) return L"it is empty";
     if (got < 4 || memcmp(h, "RSC8", 4)) return {};
     if (got < 16 || !h[4]) return L"its RSC8 header is cut short or has version 0";
     uint32_t w0, w1;
@@ -996,7 +1002,7 @@ void streamPrepare() {
         const uint32_t handle = g_rawId << 16 | entry, type = vcall<uint32_t>(raw, kFileType, handle), hash = vcall<uint32_t>(raw, kHash32, handle);
         const uint64_t hash64 = vcall<uint64_t>(raw, kHash64, handle);
         std::lock_guard<std::mutex> lock(g_streamLock);  // vicerpf_stream_files may read them from another thread
-        f.handle = handle, f.type = type, f.hash = hash, f.hash64 = hash64;
+        f.handle = handle, f.type = type, f.hash = hash, f.hash64 = hash64, f.resource = vcall<bool>(raw, kIsResource, handle);
         f.ready = true;
         logf(L"stream %s: type %u, hash %08X, key %016llX, handle %08X", f.file.c_str(), f.type, f.hash, f.hash64, f.handle);
     }
@@ -1006,6 +1012,8 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     std::call_once(g_streamOnce, streamPrepare);
     uint32_t type = 0xFF;
     StreamFile* swapped = nullptr;  // the loose file registered in the archive file's place
+    const uint32_t original = handle;
+    bool before = false;            // swapped replaced a game file before this call too
     if (handle >> 16 != g_rawId) {
         if (void* coll = g_collection(*g_registry, handle)) {
             type = vcall<uint32_t>(coll, kFileType, handle);
@@ -1017,9 +1025,16 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                 const uint64_t hash64 = vcall<uint64_t>(coll, kHash64, handle);
                 for (auto& f : g_stream) {
                     if (!f.ready || f.type != type || !((hash && f.hash == hash) || (hash64 && f.hash64 == hash64))) continue;
-                    if (!f.stock) logf(L"stream %s: replaces the game's (archive handle %08X)", f.file.c_str(), handle);
-                    if (f.added) logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
-                    f.stock = true;
+                    // a plain file in a resource's place (empty, cut or packed) skips the game's version check and is
+                    // only found out when it loads
+                    if (vcall<bool>(coll, kIsResource, handle) != f.resource) {
+                        logf(L"stream %s: not used: the game's file of that name is %s and this one is %s; the game's is kept", f.file.c_str(),
+                             f.resource ? L"a plain file" : L"a resource (RSC8)", f.resource ? L"a resource (RSC8)" : L"not");
+                        f.ready = false;
+                        break;
+                    }
+                    before = f.stock;
+                    f.stock = true;  // before the call, so no other thread adds it as new
                     handle = f.handle;
                     swapped = &f;
                     break;
@@ -1030,17 +1045,35 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     // the game's RegisterStreamingFile returns nothing (rax is left over, 0xFFFFFFFF after a raw streamer file under
     // VODKA: issue #2): the streaming index is in *out
     g_register(out, handle);
+    const bool refused = swapped && *out == kRefused;
+    if (refused) g_register(out, original);  // nothing of the refused one is left in the store: the game's own goes in
     if (type != 0xFF) {
         std::lock_guard<std::mutex> lock(g_streamLock);
-        if (swapped) swapped->index = *out;
+        if (swapped && !refused) {
+            swapped->index = *out;
+            if (!before) logf(L"stream %s: replaces the game's (archive handle %08X)", swapped->file.c_str(), original);
+            if (swapped->added) logf(L"stream %s: the game has a file of this name too, registered after this one was added", swapped->file.c_str());
+        } else if (swapped) {
+            swapped->stock = before;
+            if (*out != kRefused) {  // else the game has no store for the type yet: the loose file stays for the next time
+                swapped->ready = false;
+                logf(L"stream %s: not used: the game refused it (made for another version of the game?); the game's own is kept", swapped->file.c_str());
+            }
+        }
+        if (*out == kRefused) return out;  // no store for this type yet: nothing of it can be added
         const ULONGLONG now = GetTickCount64();
         for (auto& f : g_stream) {
             if (!f.ready || f.added || f.stock) continue;
             auto last = g_lastOfType.find(f.type);
             if (last == g_lastOfType.end() || now - last->second < kQuietMs) continue;
-            f.added = true;
             uint32_t index = 0;
             g_register(&index, f.handle);
+            if (index == kRefused) {
+                f.ready = false;
+                logf(L"stream %s: not added: the game refused it (made for another version of the game?)", f.file.c_str());
+                continue;
+            }
+            f.added = true;
             f.index = index;
             logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
         }

@@ -6,7 +6,8 @@
 // read through the stand-in's GetDevice; =archive also a loose whole archive below the game folder (loose\amod\g);
 // =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's;
 // =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added, and one
-// whose RSC8 header doesn't match its length is refused.
+// whose RSC8 header doesn't match its length is refused. So is an empty one, one of a version the game doesn't read (over
+// a game file and as a new one) and a plain file over a resource: the game's own file has to be registered then.
 // It also asks the stand-in for files' attributes, among them those of rpf\added\new.rpf, which only the mods folder has.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
@@ -329,6 +330,22 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring badStream = lroot + sep + L"amod" + sep + L"stream" + sep + L"prop_bad.zdr";
     DeleteFileW(badStream.c_str());
     if (stream) put(badStream, "RSC8\x11\x1f" "AB\x31\x01\x01\x01\x01\x01\x01\x01" "body");
+    // files the loader or the game has to refuse, with the game's own kept: another version of the game (the low 4 bits of
+    // the size words, with a header that fits) over prop_ver and as a new name, plain bytes over the resource prop_res, an
+    // empty file. late_d's type has no store at first, so it is refused once and used the next time.
+    const std::wstring sdir = lroot + sep + L"amod" + sep + L"stream" + sep;
+    const char otherVersion[] = "RSC8\x11\x1f" "AB\x12\0\0\0\x02\0\0\0" "0123456789abcdef";
+    struct { const wchar_t* name; const char* bytes; DWORD size; } const refusedFiles[] = {
+        {L"prop_ver.zdr", otherVersion, sizeof otherVersion - 1}, {L"prop_wrong.zdr", otherVersion, sizeof otherVersion - 1},
+        {L"prop_res.zdr", "PLAIN", 5}, {L"prop_empty.zdr", "", 0}, {L"late_d.zld", "STREAM", 6}};
+    for (auto& f : refusedFiles) {
+        DeleteFileW((sdir + f.name).c_str());
+        if (!stream) continue;
+        HANDLE h = CreateFileW((sdir + f.name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD n = 0;
+        if (h == INVALID_HANDLE_VALUE || !WriteFile(h, f.bytes, f.size, &n, nullptr)) { printf("FAIL: could not write %S\n", f.name); return 1; }
+        CloseHandle(h);
+    }
     std::wstring late = lroot + sep + L"cmod" + sep + L"common" + sep + L"data" + sep + L"late.txt";
     DeleteFileW(late.c_str());
     for (auto& f : looseFiles) {
@@ -384,9 +401,10 @@ int wmain(int argc, wchar_t** argv) {
         Sleep(2200);
         registered = registerArchive();
     }
-    const char* wantRegistered = stream ? "raw:prop_a raw:prop_new arc:prop_b arc:tex_c " : "arc:prop_a arc:prop_b arc:tex_c ";
-    // vicerpf_stream_files (the README's "For plugins"): the two files the game registered, prop_a replacing the archive's
-    // and prop_new added, both models (the stand-in's type 5); not the refused one or the second mod's prop_a. max is kept.
+    const char* wantRegistered = stream ? "raw:prop_a raw!prop_wrong raw:prop_new arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
+                                        : "arc:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res arc!late_d ";
+    // vicerpf_stream_files (the README's "For plugins"): the three files the game registered, prop_a and late_d replacing the
+    // archive's and prop_new added (the stand-in's types 5 and 7); not the refused ones or the second mod's prop_a. max is kept.
     struct StreamFile { char name[256]; uint32_t hash, type; uint64_t key; uint32_t index, flags; };
     static_assert(sizeof(StreamFile) == 280, "the README's layout");
     using StreamFiles = uint32_t (*)(StreamFile*, uint32_t);
@@ -394,19 +412,19 @@ int wmain(int argc, wchar_t** argv) {
     bool listOk = listFiles != nullptr;
     std::string listed;
     if (listOk) {
-        StreamFile got[3];
+        StreamFile got[4];
         memset(got, 0xAB, sizeof got);
-        const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 3);
-        listOk = count == (stream ? 2u : 0u) && one == count && all == count && static_cast<unsigned char>(got[2].name[0]) == 0xAB;
-        for (uint32_t i = 0; i < all && i < 3; i++) {
+        const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 4);
+        listOk = count == (stream ? 3u : 0u) && one == count && all == count && static_cast<unsigned char>(got[3].name[0]) == 0xAB;
+        for (uint32_t i = 0; i < all && i < 4; i++) {
             const StreamFile& f = got[i];
             listed += std::string(f.name) + ":" + std::to_string(f.flags) + " ";
-            const uint32_t want = strcmp(f.name, "prop_a") == 0 ? 1u : strcmp(f.name, "prop_new") == 0 ? 2u : 0u;
-            listOk = listOk && want && f.flags == want && f.type == 5 && f.key && f.index;
+            const uint32_t want = strcmp(f.name, "prop_a") == 0 || strcmp(f.name, "late_d") == 0 ? 1u : strcmp(f.name, "prop_new") == 0 ? 2u : 0u;
+            listOk = listOk && want && f.flags == want && f.type == (f.name[0] == 'l' ? 7u : 5u) && f.key && f.index && f.index != 0x0FFFFFFF;
         }
-        listOk = listOk && (!stream || got[0].index != got[1].index);
+        listOk = listOk && (!stream || (got[0].index != got[1].index && got[1].index != got[2].index && got[0].index != got[2].index));
     }
-    const bool firstOk = !stream || firstPass == "raw:prop_a arc:prop_b arc:tex_c ";
+    const bool firstOk = !stream || firstPass == "raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ";
     char rl[16] = "", rv[16] = "";
     if (rescan) {
         put(late, "LATE");
@@ -481,7 +499,12 @@ int wmain(int argc, wchar_t** argv) {
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
-                           logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));
+                           logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1 &&
+                           logLines(log, "prop_empty.zdr: not used: it is empty") == 1 &&
+                           logLines(log, "prop_ver.zdr: not used: the game refused it") == 1 && logLines(log, "prop_ver.zdr: replaces") == 0 &&
+                           logLines(log, "prop_res.zdr: not used: the game's file of that name is a resource") == 1 &&
+                           logLines(log, "prop_wrong.zdr: not added: the game refused it") == 1 && logLines(log, "prop_wrong.zdr: added") == 0 &&
+                           logLines(log, "late_d.zld: replaces the game's") == 1));
     // the entry point's bytes as the file has them, and the start-up behind it hooked instead
     bool entryOk = entryKept(game, image) && logLines(log, "left as it is; the start-up it goes on to, at ") == 1;
     bool ok = entryOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk;

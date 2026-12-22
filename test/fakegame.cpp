@@ -111,21 +111,24 @@ __attribute__((section(".text"), used)) const code::Block g_code = code::kBlock;
 #endif
 
 // Streaming: the archive's files (collection 1) and the raw streamer's (collection 0, the loose files the loader gives
-// it). A file's type is its extension's (zdr 5, ztd 6), its hash the joaat of its name without the extension.
+// it). A file's type is its extension's (zdr 5, ztd 6, zld 7), its hash the joaat of its name without the extension.
+// prop_ver and prop_res are resources of version 0x1F, the one the models' store reads; the rest are plain files. Type 7
+// has no store until the second registerArchive.
 struct FakeCollection {
     void* const* vtable;
     uint32_t id;
 };
 static void* g_collectionVt[128];
 static FakeCollection g_archive{g_collectionVt, 1}, g_raw{g_collectionVt, 0};
-static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd"};
+static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd", "prop_ver.zdr", "prop_res.zdr", "late_d.zld"};
+constexpr uint32_t kArchiveCount = sizeof kArchiveFiles / sizeof kArchiveFiles[0], kStoreVersion = 0x1F;
 static std::vector<std::string> g_rawFiles;
 static std::string g_registered;
-static int g_registerCount;
+static int g_registerCount, g_passes;
 
 static std::string fileOf(FakeCollection* c, uint32_t handle) {
     uint32_t i = handle & 0xFFFF;
-    if (c == &g_archive) return i < 3 ? kArchiveFiles[i] : "";
+    if (c == &g_archive) return i < kArchiveCount ? kArchiveFiles[i] : "";
     return i < g_rawFiles.size() ? g_rawFiles[i] : "";
 }
 static std::string stemOf(std::string f) {
@@ -159,24 +162,45 @@ extern "C" uint64_t collHash64(FakeCollection* c, uint32_t handle) {  // FNV-1a 
 }
 extern "C" uint32_t collType(FakeCollection* c, uint32_t handle) {
     std::string f = fileOf(c, handle);
-    return f.size() > 4 && f.compare(f.size() - 4, 4, ".zdr") == 0 ? 5 : f.size() > 4 && f.compare(f.size() - 4, 4, ".ztd") == 0 ? 6 : 0xFF;
+    const std::string ext = f.size() > 4 ? f.substr(f.size() - 4) : "";
+    return ext == ".zdr" ? 5 : ext == ".ztd" ? 6 : ext == ".zld" ? 7 : 0xFF;
 }
+// The version of a resource, the low 4 bits of its two size words, or -1 for a plain file (no RSC8, or version byte 0)
+static int versionOf(FakeCollection* c, uint32_t handle) {
+    const std::string f = fileOf(c, handle);
+    if (c == &g_archive) return f.rfind("prop_ver", 0) == 0 || f.rfind("prop_res", 0) == 0 ? static_cast<int>(kStoreVersion) : -1;
+    wchar_t wide[512];
+    MultiByteToWideChar(CP_UTF8, 0, f.c_str(), -1, wide, 512);
+    HANDLE h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    unsigned char b[16] = {};
+    DWORD n = 0;
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    if (!ReadFile(h, b, sizeof b, &n, nullptr)) n = 0;
+    CloseHandle(h);
+    if (n < 16 || memcmp(b, "RSC8", 4) || !b[4]) return -1;
+    return (b[8] & 15) << 4 | (b[12] & 15);
+}
+extern "C" bool collIsResource(FakeCollection* c, uint32_t handle) { return versionOf(c, handle) >= 0; }
 extern "C" uint32_t collId(FakeCollection* c) { return c->id; }
 extern "C" void* getCollectionImpl(void*, uint32_t handle) { return handle >> 16 ? &g_archive : &g_raw; }
 extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
     auto c = static_cast<FakeCollection*>(getCollectionImpl(nullptr, handle));
-    g_registered += (c == &g_raw ? "raw:" : "arc:") + stemOf(fileOf(c, handle)) + " ";
-    *out = ++g_registerCount;
+    // no store for the type, or another version than the store's: 0x0FFFFFFF and nothing registered (marked ! here)
+    const int version = versionOf(c, handle);
+    const bool refused = (collType(c, handle) == 7 && g_passes < 2) || (version >= 0 && version != static_cast<int>(kStoreVersion));
+    g_registered += (c == &g_raw ? "raw" : "arc") + std::string(refused ? "!" : ":") + stemOf(fileOf(c, handle)) + " ";
+    *out = refused ? 0x0FFFFFFF : ++g_registerCount;
     // The game's RegisterStreamingFile returns nothing: rax is what its last call left, 0xFFFFFFFF after a loose
     // (raw streamer) file under VODKA (vicerpf-modloader issue #2). The index is only in *out.
     return c == &g_raw ? reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(0xFFFFFFFF)) : nullptr;
 }
-// The archive's three files registered, as the game does when it mounts one; what got registered, in order.
+// The archive's files registered, as the game does when it mounts one; what got registered, in order.
 extern "C" __declspec(dllexport) const char* registerArchive() {
     g_registered.clear();
+    g_passes++;
     auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
     uint32_t out = 0;
-    for (uint32_t i = 0; i < 3; i++) reg(&out, (1u << 16) | i);
+    for (uint32_t i = 0; i < kArchiveCount; i++) reg(&out, (1u << 16) | i);
     return g_registered.c_str();
 }
 
@@ -226,6 +250,7 @@ static void fill() {
     g_collectionVt[0x2B0 / 8] = reinterpret_cast<void*>(&collHash32);
     g_collectionVt[0x2B8 / 8] = reinterpret_cast<void*>(&collHash64);
     g_collectionVt[0x2C0 / 8] = reinterpret_cast<void*>(&collType);
+    g_collectionVt[0x308 / 8] = reinterpret_cast<void*>(&collIsResource);
     g_collectionVt[0x3D0 / 8] = reinterpret_cast<void*>(&collId);
     VirtualProtect(b, sizeof g_code, old, &old);
     FlushInstructionCache(GetCurrentProcess(), b, sizeof g_code);
