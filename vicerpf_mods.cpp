@@ -445,8 +445,8 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
 
 // The game asks for an archive's attributes before it opens it, and gives up on one that isn't there. So a file only
 // the mods folder has needs an answer here too, and a rebuilt one gives its own size and times. Windows' own functions
-// are asked about the rebuilt file: larp's look in the game folder only, VODKA's send G:\ there. A rebuilt file that is
-// gone by now gets the answer for the game's own path, as an open of it does. Nothing is logged, and the caller sees
+// are asked about the rebuilt file: larp's and VODKA's send G:\ to the game folder. A rebuilt file that is gone by now
+// gets the answer for the game's own path, as an open of it does. No open is logged for these calls, and the caller sees
 // the last error that the call it made leaves.
 using AttributesW = DWORD(WINAPI*)(LPCWSTR);
 using AttributesExW = BOOL(WINAPI*)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
