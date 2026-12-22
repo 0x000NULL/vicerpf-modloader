@@ -51,9 +51,10 @@ extern "C" __declspec(dllexport) const unsigned char* sigSwitch() { return g_sig
 // - RegisterStreamingFile's first 50 bytes, runnable (they ask GETCOLL for the file's collection and the collection for
 //   its type, as the game's do), then a jump to registerImpl; its registry; the one-file registration's first bytes,
 //   with the raw streamer's global (RAWPTR, filled by DllMain), never run
+// - session_startup_change_sets' first 27 bytes, runnable, then a jump to startupImpl
 namespace code {
 constexpr int GD = 0, STUB = 80, LOCAL = 88, CTOR = 112, NAME62 = 160, FIX = 168, ATTR45 = 216, VT = 232, REG = VT + 81 * 8,
-              GETCOLL = REG + 88, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, SIZE = RAWPTR + 8;
+              GETCOLL = REG + 88, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, START = RAWPTR + 8, SIZE = START + 56;
 struct Block { unsigned char b[SIZE]; };
 constexpr void put(Block& c, int at, std::initializer_list<int> bytes) {
     for (int v : bytes) c.b[at++] = static_cast<unsigned char>(v);
@@ -67,7 +68,7 @@ constexpr Block build() {
     for (auto& v : c.b) v = 0xCC;
     for (int i = VT; i < REG; i++) c.b[i] = 0;  // the vtable is empty until DllMain fills it
     for (int i = REGISTRY; i < REGISTRY + 8; i++) c.b[i] = 0;
-    for (int i = RAWPTR; i < SIZE; i++) c.b[i] = 0;
+    for (int i = RAWPTR; i < START; i++) c.b[i] = 0;
     put(c, GD, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3, 0x48, 0x89, 0xCE, 0xE8, 0, 0, 0, 0, 0x8A, 0x0E, 0x48, 0x83,
                 0xF8, 0x0F, 0xBA, 0x0F, 0x00, 0x00, 0x00, 0x48, 0x0F, 0x42, 0xD0, 0x80, 0xF9, 0x3A,
                 0x48, 0x8D, 0x05, 0, 0, 0, 0, 0x48, 0x85, 0xC9, 0x0F, 0x85, 0, 0, 0, 0,
@@ -98,6 +99,9 @@ constexpr Block build() {
                  0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D, 0, 0, 0, 0, 0xC3});
     rel(c, ONE + 19, GD);
     rel(c, ONE + 50, RAWPTR);
+    put(c, START, {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D,
+                   0x0D, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: startupImpl, at START + 41
+    for (int at : {10, 15, 20}) rel(c, START + at, STUB);
     return c;
 }
 constexpr Block kBlock = build();
@@ -204,6 +208,13 @@ extern "C" __declspec(dllexport) const char* registerArchive() {
     return g_registered.c_str();
 }
 
+// The start-up packs' function: the archive's files registered inside it, and what the loader adds once it is back.
+extern "C" void startupImpl() { registerArchive(); }
+extern "C" __declspec(dllexport) const char* startupSets() {
+    reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::START))();
+    return g_registered.c_str();
+}
+
 static char g_archiveDevice[16];  // what GetDevice gives for a path no loose file has: the game's own archive
 
 extern "C" void* getDeviceImpl(const char*, bool) { return g_archiveDevice; }
@@ -244,6 +255,8 @@ static void fill() {
     memcpy(b + code::REG + 77, &regImpl, 8);
     void* collImpl = reinterpret_cast<void*>(&getCollectionImpl);
     memcpy(b + code::GETCOLL + 6, &collImpl, 8);
+    void* startImpl = reinterpret_cast<void*>(&startupImpl);
+    memcpy(b + code::START + 41, &startImpl, 8);
     void* raw = &g_raw;
     memcpy(b + code::RAWPTR, &raw, 8);
     g_collectionVt[0x2A8 / 8] = reinterpret_cast<void*>(&collEntryIndex);

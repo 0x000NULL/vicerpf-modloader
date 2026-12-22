@@ -910,7 +910,7 @@ void hookDevices(uint8_t* base) {
 // with RegisterStreamingFile(out, handle), handle = collection << 16 | entry. A loose file goes into the game's raw
 // streamer (collection 0, as the game's own one-file registration does), which gives its type and name hash. An archive's
 // file of the same type and hash is registered with the loose file's handle instead (replaced); a loose file no archive
-// has is registered once the first archive file of its type is (added: that type's store exists by then). Read at start.
+// has is registered (added) when the start-up packs are in, or once its type has gone quiet: see addNew. Read at start.
 const uint16_t kRegister[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49,
                               0x89, 0xCE, 0x48, 0x8B, 0x0D, X, X, X, X, 0x89, 0xD6, 0xE8, X, X, X, X, 0x48, 0x89, 0xC7, 0x48, 0x8B,
                               0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00};
@@ -918,6 +918,10 @@ const uint16_t kRegister[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x
 const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2,
                                  0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
                                  0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x07, 0x48, 0x8B, 0x1D};
+// session_startup_change_sets: registers the start-up packs and the change sets that come before the cars. No arguments, one
+// caller. The cars are read after it returns, and a car whose model isn't registered then is dropped without a message.
+const uint16_t kStartupSets[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0xE8, X, X, X, X, 0xE8, X, X, X, X, 0xE8, X, X, X, X,
+                                 0x48, 0x8D, 0x0D};
 // a collection's virtual functions (fiCollection), by vtable offset
 constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kIsResource = 0x308 / 8,
               kCollectionId = 0x3D0 / 8;
@@ -936,13 +940,16 @@ struct StreamFile {
 };
 // When the game last registered a file of each type (GetTickCount64): a loose file with no file of its name in the
 // game is added once its type has had none for kQuietMs, so a game file that comes later in the same burst is
-// replaced, never doubled. In 1.0.2.1 the models' 163,000 registrations come in one burst at start.
+// replaced, never doubled. In 1.0.2.1 the models' 163,000 registrations come in one burst at start. hkStartupSets doesn't
+// wait for that: the burst is over when the game's function returns.
 std::map<uint32_t, ULONGLONG> g_lastOfType;
 constexpr ULONGLONG kQuietMs = 2000;
 std::vector<StreamFile> g_stream;
 using RegisterFn = uint32_t* (*)(uint32_t*, uint32_t);
 using CollectionFn = void* (*)(void*, uint32_t);
+using StartupFn = uint64_t (*)();
 RegisterFn g_register = nullptr;
+StartupFn g_startupSets = nullptr;
 CollectionFn g_collection = nullptr;
 void** g_registry = nullptr;
 void** g_rawGlobal = nullptr;
@@ -1032,6 +1039,35 @@ void streamPrepare() {
     }
 }
 
+// Registers each loose file with no game file of its name whose type has had none for `quiet` ms. A type the game has
+// registered nothing of may have no store yet, so its files wait. The caller holds g_streamLock.
+void addNew(ULONGLONG quiet) {
+    const ULONGLONG now = GetTickCount64();
+    for (auto& f : g_stream) {
+        if (!f.ready || f.added || f.stock) continue;
+        auto last = g_lastOfType.find(f.type);
+        if (last == g_lastOfType.end() || now - last->second < quiet) continue;
+        uint32_t index = 0;
+        g_register(&index, f.handle);
+        if (index == kRefused) {
+            f.ready = false;
+            logf(L"stream %s: not added: the game refused it (made for another version of the game?)", f.file.c_str());
+            continue;
+        }
+        f.added = true;
+        f.index = index;
+        logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
+    }
+}
+
+// The lock only after the game's function: that one runs hkRegister thousands of times, and each takes it.
+uint64_t hkStartupSets() {
+    const uint64_t r = g_startupSets();
+    std::lock_guard<std::mutex> lock(g_streamLock);
+    addNew(0);
+    return r;
+}
+
 uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     std::call_once(g_streamOnce, streamPrepare);
     uint32_t type = 0xFF;
@@ -1089,23 +1125,8 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
             }
         }
         if (*out == kRefused) return out;  // no store for this type yet: nothing of it can be added
-        const ULONGLONG now = GetTickCount64();
-        for (auto& f : g_stream) {
-            if (!f.ready || f.added || f.stock) continue;
-            auto last = g_lastOfType.find(f.type);
-            if (last == g_lastOfType.end() || now - last->second < kQuietMs) continue;
-            uint32_t index = 0;
-            g_register(&index, f.handle);
-            if (index == kRefused) {
-                f.ready = false;
-                logf(L"stream %s: not added: the game refused it (made for another version of the game?)", f.file.c_str());
-                continue;
-            }
-            f.added = true;
-            f.index = index;
-            logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
-        }
-        g_lastOfType[type] = now;
+        addNew(kQuietMs);
+        g_lastOfType[type] = GetTickCount64();
     }
     return out;
 }
@@ -1143,7 +1164,8 @@ extern "C" __declspec(dllexport) uint32_t vicerpf_stream_files(vicerpf_stream_fi
 }
 
 // Finds RegisterStreamingFile, the collections' registry and lookup, and the raw streamer, and hooks the first. Only
-// with loose streamed files; a piece not found turns them off, and the log says which.
+// with loose streamed files; a piece not found turns them off, and the log says which. session_startup_change_sets is
+// hooked too; without it new files only come in by the kQuietMs rule, too late for a car's model.
 void hookStreams(uint8_t* base) {
     if (g_stream.empty()) return;
     auto reg = findMasked(base, kRegister, sizeof kRegister / 2);
@@ -1158,6 +1180,9 @@ void hookStreams(uint8_t* base) {
     g_collection = reinterpret_cast<CollectionFn>(ripTarget(base + reg[0] + 28, 5));
     g_rawGlobal = reinterpret_cast<void**>(ripTarget(base + one[0] + 47, 7));
     hook(base + reg[0], reinterpret_cast<void*>(&hkRegister), &g_register, L"RegisterStreamingFile");
+    auto sets = findMasked(base, kStartupSets, sizeof kStartupSets / 2);
+    if (sets.size() == 1) hook(base + sets[0], reinterpret_cast<void*>(&hkStartupSets), &g_startupSets, L"the start-up packs' function");
+    else logf(L"stream: the start-up packs' function %zu found: a new model comes too late for a new car", sets.size());
 }
 
 uint8_t* g_base = nullptr;

@@ -27,7 +27,7 @@ jobs:
             # the archives listed as written in place keep the check on; a stale line turns it off
             foreach ($m in 'all', 'stale') { $env:HARNESS_SIGNED = $m; & "$d\harness.exe" $d "$img-image-test.dll"; $c = $LASTEXITCODE; $env:HARNESS_SIGNED = $null; if ($c) { exit 1 } }
             # loose files: read through GetDevice with the check left on; a loose archive turns it off
-            foreach ($l in 'files', 'archive', 'rescan', 'stream') { $env:HARNESS_LOOSE = $l; $env:HARNESS_SIGNED = 'all'; & "$d\harness.exe" $d "$img-image-test.dll"; $c = $LASTEXITCODE; $env:HARNESS_LOOSE = $null; $env:HARNESS_SIGNED = $null; if ($c) { exit 1 } }
+            foreach ($l in 'files', 'archive', 'rescan', 'stream', 'startup') { $env:HARNESS_LOOSE = $l; $env:HARNESS_SIGNED = 'all'; & "$d\harness.exe" $d "$img-image-test.dll"; $c = $LASTEXITCODE; $env:HARNESS_LOOSE = $null; $env:HARNESS_SIGNED = $null; if ($c) { exit 1 } }
             & "$d\harness.exe" $d "$img-image-test.dll" "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
           }
           # a mods folder on a real drive G: under VODKA (G: is made for the test; skipped where it is in use)

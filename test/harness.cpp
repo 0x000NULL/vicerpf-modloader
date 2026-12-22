@@ -8,6 +8,7 @@
 // =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added, and one
 // whose RSC8 header doesn't match its length is refused. So is an empty one, one of a version the game doesn't read (over
 // a game file and as a new one) and a plain file over a resource: the game's own file has to be registered then.
+// =startup has the same files, registered inside the start-up packs' function: the new one has to be in when that returns.
 // It also asks the stand-in for files' attributes, among them those of rpf\added\new.rpf, which only the mods folder has.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
@@ -140,11 +141,12 @@ static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
     std::wstring log = dir + sep + L"vicerpf_mods.log";
     bool found = logLines(log, "loose files: GetDevice 1 found, local device ") == 1 && logLines(log, "FixName 1 found, 4 vtable candidates") == 1;
     bool vtable = logLines(log, "fiDeviceRelative vtable: ") == 1 && logLines(log, "fiDeviceRelative vtable: 0000000000000000") == 0;
-    bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, "RegisterStreamingFile at ") == 1 && logLines(log, ": MH_OK") >= 3;
+    bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, "RegisterStreamingFile at ") == 1 &&
+                  logLines(log, "the start-up packs' function at ") == 1 && logLines(log, ": MH_OK") >= 4;
     bool streams = logLines(log, "stream: RegisterStreamingFile 1 found, the one-file registration 1 found") == 1;
     bool ok = found && vtable && hooked && streams;
     printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, the streaming functions %s, "
-           "GetDevice and RegisterStreamingFile %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
+           "GetDevice, RegisterStreamingFile and the start-up packs' function %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
            streams ? "found" : "NOT found", hooked ? "hooked" : "NOT hooked");
     return ok ? 0 : 1;
 }
@@ -318,7 +320,8 @@ int wmain(int argc, wchar_t** argv) {
         {lroot + sep + L"bmod" + sep + L"platform" + sep + L"Data" + sep + L"Other.TXT", "LOOSE-P", false},
         {lroot + sep + L"amod" + sep + L"g" + sep + L"third.rpf", "LOOSEARCH", true},
     };
-    bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0, stream = wcscmp(loose, L"stream") == 0;
+    bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0, startup = wcscmp(loose, L"startup") == 0,
+         stream = startup || wcscmp(loose, L"stream") == 0;
     const std::wstring streamFiles[] = {lroot + sep + L"amod" + sep + L"stream" + sep + L"prop_a.zdr",
                                         lroot + sep + L"amod" + sep + L"stream" + sep + L"sub" + sep + L"prop_new.zdr",
                                         lroot + sep + L"bmod" + sep + L"stream" + sep + L"prop_a.zdr"};
@@ -408,17 +411,19 @@ int wmain(int argc, wchar_t** argv) {
     // a rescan: a file added and one taken out while the game runs, read again once the loader saw the change
     using RegisterArchive = const char* (*)();
     auto registerArchive = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "registerArchive"));
-    std::string registered = registerArchive();
+    auto startupSets = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "startupSets"));
+    std::string registered = startup ? startupSets() : registerArchive();
     // a loose file with no game file of its name is added only once its type has gone quiet for 2 s, so the first
     // pass replaces prop_a (by its 64-bit key: an archive's models have no 32-bit hash) and adds nothing; the
-    // second, after the pause, adds prop_new
+    // second, after the pause, adds prop_new. With the start-up packs' function the first pass adds it, with no pause
     std::string firstPass;
     if (stream) {
         firstPass = registered;
-        Sleep(2200);
+        if (!startup) Sleep(2200);
         registered = registerArchive();
     }
-    const char* wantRegistered = stream ? "raw:prop_a raw!prop_wrong raw:prop_new arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
+    const char* wantRegistered = startup ? "raw:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
+                                 : stream ? "raw:prop_a raw!prop_wrong raw:prop_new arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
                                         : "arc:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res arc!late_d ";
     // vicerpf_stream_files (the README's "For plugins"): the three files the game registered, prop_a and late_d replacing the
     // archive's and prop_new added (the stand-in's types 5 and 7); not the refused ones or the second mod's prop_a. max is kept.
@@ -441,7 +446,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         listOk = listOk && (!stream || (got[0].index != got[1].index && got[1].index != got[2].index && got[0].index != got[2].index));
     }
-    const bool firstOk = !stream || firstPass == "raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ";
+    const bool firstOk = !stream || firstPass == std::string("raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ") +
+                                                     (startup ? "raw!prop_wrong raw:prop_new " : "");
     char rl[16] = "", rv[16] = "";
     if (rescan) {
         put(late, "LATE");

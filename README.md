@@ -97,7 +97,7 @@ full path is longer is left out and logged. That goes for the streamed files bel
 Under VODKA, loose files don't work from a real drive G: yet, apart from whole files in `loose\<mod>\g\`. Keep the mods
 folder on another drive. This limit is from the code, it hasn't been tried in the game.
 
-Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan` and `stream`). `harness.exe --title <folder>
+Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan`, `stream` and `startup`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
 run, the way VIctory does. That needs the game files, so CI doesn't run it.
 
@@ -125,9 +125,12 @@ How: the game registers each streamed file of an archive with `RegisterStreaming
 every loose file into the game's raw streamer first, the way the game's own one-file registration does. The game then
 says each file's type, its 32-bit hash and the 64-bit key of its name. When an archive registers a file of the same
 type and hash or key, it gets the loose file's handle instead. Archives give their models no 32-bit hash, so models
-match by the key. A loose file that no archive has is registered once the game has registered no file of its type for
-2 seconds, so a game file of its name that comes later in the same start-up burst is replaced, never doubled. Both
-functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the log says so.
+match by the key. A loose file that no archive has is registered when the game has registered all its start-up packs, so
+a game file of its name is replaced, never doubled. The game reads the cars after that, and it drops a car whose model
+isn't registered yet. A type the start-up packs have no file of waits until the game has registered one, and then none for
+2 seconds. The functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the
+log says so. Without the start-up packs' function they still work by the 2 second rule, but a new car's model comes too
+late.
 These are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
@@ -297,6 +300,8 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
   type, key and index, and keep to `max`. An empty file, a plain file over a resource and a resource of another
   version have to be left out, with the game's own registered
+- with `HARNESS_LOOSE=startup`, the same files come in through the stand-in's start-up packs' function, and the new
+  one has to be registered when it returns
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from
