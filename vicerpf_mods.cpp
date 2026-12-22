@@ -10,7 +10,8 @@
 // How: VIctory maps the title image (LdrRegisterDllNotification sees it), then resolves its imports and
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
-// through too). Log: vicerpf_mods.log beside the DLL, with every .rpf and .ttpf the game opens, and (the
+// through too), and the GetFileAttributesW and GetFileAttributesExW it calls before it opens an archive.
+// Log: vicerpf_mods.log beside the DLL, with every .rpf and .ttpf the game opens, and (the
 // first 200,000) reads of the rebuilt files: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
@@ -276,27 +277,28 @@ std::wstring belowGame(const wchar_t* path) {
     return out;
 }
 
-// The rebuilt file for `path`, or null.
+// The rebuilt file for `p`, a path as belowGame gives it, or null.
+const wchar_t* listedMod(const std::wstring& p) {
+    for (auto& m : g_mods) {
+        if (p == m.first) return m.second.c_str();
+    }
+    if (const LooseIndex* idx = g_index.load()) {
+        for (auto& m : idx->whole) {
+            if (p == m.first) return m.second.c_str();
+        }
+    }
+    return nullptr;
+}
+
+// The rebuilt file to open for `path`, or null. The open is logged.
 const wchar_t* modFor(const wchar_t* path, DWORD access) {
     if (!path) return nullptr;
     std::wstring p = belowGame(path);
     if ((endsWith(p, L".rpf") || endsWith(p, L".ttpf")) && g_seen.fetch_add(1) < 400) logf(L"open %s", path);
     if (access & (GENERIC_WRITE | GENERIC_ALL)) return nullptr;
-    for (auto& m : g_mods) {
-        if (p == m.first) {
-            logf(L"  -> %s", m.second.c_str());
-            return m.second.c_str();
-        }
-    }
-    if (const LooseIndex* idx = g_index.load()) {
-        for (auto& m : idx->whole) {
-            if (p == m.first) {
-                logf(L"  -> %s", m.second.c_str());
-                return m.second.c_str();
-            }
-        }
-    }
-    return nullptr;
+    const wchar_t* mod = listedMod(p);
+    if (mod) logf(L"  -> %s", mod);
+    return mod;
 }
 
 using CreateW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
@@ -441,6 +443,39 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
     return h;
 }
 
+// The game asks for an archive's attributes before it opens it, and gives up on one that isn't there. So a file only
+// the mods folder has needs an answer here too, and a rebuilt one gives its own size and times. Windows' own functions
+// are asked about the rebuilt file: larp's look in the game folder only, VODKA's send G:\ there. A rebuilt file that is
+// gone by now gets the answer for the game's own path, as an open of it does. Nothing is logged, and the caller sees
+// the last error that the call it made leaves.
+using AttributesW = DWORD(WINAPI*)(LPCWSTR);
+using AttributesExW = BOOL(WINAPI*)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
+AttributesW g_attributesW = nullptr, g_realAttributesW = nullptr;
+AttributesExW g_attributesExW = nullptr, g_realAttributesExW = nullptr;
+
+// The path to ask Windows about for `path`'s rebuilt file, or null.
+const wchar_t* attributesPath(const wchar_t* path) {
+    const wchar_t* mod = path ? listedMod(belowGame(path)) : nullptr;
+    const wchar_t* onG = onDriveG(mod);
+    return onG ? onG : mod;
+}
+
+DWORD WINAPI hkAttributesW(LPCWSTR path) {
+    const DWORD before = GetLastError();
+    const wchar_t* mod = attributesPath(path);
+    DWORD attributes = mod && g_realAttributesW ? g_realAttributesW(mod) : INVALID_FILE_ATTRIBUTES;
+    SetLastError(before);
+    return attributes != INVALID_FILE_ATTRIBUTES ? attributes : g_attributesW(path);
+}
+
+BOOL WINAPI hkAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
+    const DWORD before = GetLastError();
+    const wchar_t* mod = attributesPath(path);
+    BOOL found = mod && g_realAttributesExW ? g_realAttributesExW(mod, level, info) : FALSE;
+    SetLastError(before);
+    return found ? found : g_attributesExW(path, level, info);
+}
+
 const uint8_t* rvaPtr(const uint8_t* hdr, size_t fileSize, DWORD rva, bool asFile) {
     if (!asFile) return hdr + rva;
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
@@ -485,7 +520,7 @@ DWORD importSlot(const uint8_t* hdr, size_t fileSize, bool asFile, const char* n
 // Where the title's entry point and import slots are. VIctory maps a copy of the title with neither in
 // its header (so mapping it runs nothing) and fills the slots itself; they are read from the original
 // executable, the .exe on VIctory's command line. Without one (a plain image), from the image itself.
-DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0, g_sigRva = 0;
+DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0, g_slotAttr = 0, g_slotAttrEx = 0, g_sigRva = 0;
 
 const uint8_t kSigCheck[] = {0x8A, 0x42, 0x08, 0xA8, 0x01, 0x0F, 0x94, 0xC2, 0xE9};
 
@@ -561,7 +596,7 @@ std::vector<std::wstring> splitArgs(const std::wstring& line) {
 }
 
 // The NT headers of the image at `hdr` (a file of `fileSize` bytes when `asFile`), with the entry point and the
-// CreateFileW and CreateFile2 import slots read from them; null when they don't hold (no MZ or PE signature, a 64-bit
+// import slots of the file functions read from them; null when they don't hold (no MZ or PE signature, a 64-bit
 // header past the file's end) or reading faults (a cut-off or damaged .exe, inside the DLL notification, before the
 // title starts). The guard follows VicePeds' patch to the loader (MIT, see THIRD_PARTY_NOTICES.md).
 const IMAGE_NT_HEADERS64* scanLayoutBody(const uint8_t* hdr, size_t fileSize, bool asFile) {
@@ -573,6 +608,8 @@ const IMAGE_NT_HEADERS64* scanLayoutBody(const uint8_t* hdr, size_t fileSize, bo
     g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
     g_slotW = importSlot(hdr, fileSize, asFile, "CreateFileW");
     g_slot2 = importSlot(hdr, fileSize, asFile, "CreateFile2");
+    g_slotAttr = importSlot(hdr, fileSize, asFile, "GetFileAttributesW");
+    g_slotAttrEx = importSlot(hdr, fileSize, asFile, "GetFileAttributesExW");
     return nt;
 }
 
@@ -629,13 +666,14 @@ void readLayout(const uint8_t* mapped) {
     if (!nt) {
         // the headers don't hold or reading them faulted: nothing is hooked and the game runs on its own archives
         logf(L"the executable's headers do not read: nothing hooked");
-        g_entryRva = g_slotW = g_slot2 = 0;
+        g_entryRva = g_slotW = g_slot2 = g_slotAttr = g_slotAttrEx = 0;
         if (fileView) UnmapViewOfFile(fileView);
         if (hMap) CloseHandle(hMap);
         if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
         return;
     }
-    logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
+    logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X, GetFileAttributesW slot 0x%X, GetFileAttributesExW slot 0x%X",
+         g_entryRva, g_slotW, g_slot2, g_slotAttr, g_slotAttrEx);
     g_sigRva = findCode(mapped, kSigCheck, sizeof kSigCheck);
     if (!g_sigRva && asFile) {
         auto sec = IMAGE_FIRST_SECTION(nt);
@@ -1075,9 +1113,14 @@ void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
-    // every read of a rebuilt file, by ReadFile (VIctory, DirectStorage included) or straight through NtReadFile (larp)
+    // the attributes of a rebuilt file, and every read of one, by ReadFile (VIctory, DirectStorage included) or
+    // straight through NtReadFile (larp)
     if (!g_mods.empty() || g_index.load()) {
         HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+        g_realAttributesW = reinterpret_cast<AttributesW>(GetProcAddress(kb, "GetFileAttributesW"));
+        g_realAttributesExW = reinterpret_cast<AttributesExW>(GetProcAddress(kb, "GetFileAttributesExW"));
+        hook(slotted(g_slotAttr), reinterpret_cast<void*>(&hkAttributesW), &g_attributesW, L"GetFileAttributesW");
+        hook(slotted(g_slotAttrEx), reinterpret_cast<void*>(&hkAttributesExW), &g_attributesExW, L"GetFileAttributesExW");
         hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");

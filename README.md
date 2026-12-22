@@ -55,6 +55,10 @@ drive is taken as relative to the game folder. The game opens a store twice, bot
 first time is as its DirectStorage file. The second is a plain handle that reads the header and chunk table and then
 gets closed.
 
+A mod can also add an archive the game folder doesn't have. The game asks for an archive's attributes before it opens
+it, so the loader answers that from `mods\rpf` too, for the same paths. The stand-in check covers this. It hasn't been
+tried in the game yet.
+
 The rebuilt files are listed once, when the loader is loaded. One of them might not open later, because an uninstall
 or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
 so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
@@ -162,7 +166,8 @@ title's imports and calls its entry point. VIctory's copy has its entry point an
 loader reads both from the original `.exe` named on the process command line. It reads the command line from the
 PEB, because the title's `GetCommandLineW` is VIctory's and returns the title's own. A hook on the entry point runs
 once the imports are bound. It hooks the `CreateFileW` and `CreateFile2` that the title imports. Those are VIctory's
-own, and its DirectStorage `OpenFile` goes through them too. The command line is split by hand, because shell32's
+own, and its DirectStorage `OpenFile` goes through them too. When there are rebuilt files, it also hooks the
+`GetFileAttributesW` and `GetFileAttributesExW` that the title imports. The command line is split by hand, because shell32's
 `CommandLineToArgvW` returns nothing during a DLL load notification.
 
 darner and larp, and the forks of each, do the same thing. They map a copy of the title with its entry point and
@@ -267,6 +272,9 @@ DLL named `victory-image-test.dll`. What it checks:
 - the first one and the store have to read the rebuilt copies
 - the others have to read their own
 - `gone.rpf`, whose rebuilt copy is removed after the loader listed it, has to read the game's own
+- `GetFileAttributesW` and `GetFileAttributesExW` have to give the rebuilt copy's attributes, size and times, also for
+  `added\new.rpf`, which only the mods folder has. For a file that is nowhere, a folder and the game's own files they
+  have to give what Windows gives, with its last error. None of it may be logged as an open
 - the stand-in's copy of the signature switch has to be patched; with `HARNESS_SIGNED=all`, which lists the
   rebuilt archives in `rpf\vicerpf-signed.txt`, it has to be left as it is, and with `HARNESS_SIGNED=stale`
   (a line with another size) patched again
@@ -274,8 +282,9 @@ DLL named `victory-image-test.dll`. What it checks:
   type, key and index, and keep to `max`
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
-- with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` from `fakevodka.dll`, which sends
-  every `G:\` path below the game folder, as VODKA's does: `G:\common.rpf` has to read the rebuilt copy on G:.
+- with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from
+  `fakevodka.dll`, which sends every `G:\` path below the game folder, as VODKA's `CreateFileW` does: `G:\common.rpf`
+  has to read the rebuilt copy on G:, and its attributes have to be that copy's.
   It's skipped where G: is in use already, and CI requires it to pass
 - with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
   line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes

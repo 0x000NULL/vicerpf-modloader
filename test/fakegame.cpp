@@ -1,5 +1,5 @@
 // A stand-in for the title image: named victory-image-test.dll, over 64 MB of image (a large zeroed
-// array), CreateFileW in its import table, and an entry point the loader calls after imports are bound.
+// array), CreateFileW and the attribute functions in its import table, and an entry point the loader calls after imports are bound.
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +12,24 @@ static volatile char g_big[65 << 20];  // .bss: image size, not file size
 extern "C" __declspec(dllexport) HANDLE openIt(const wchar_t* path) {
     g_big[0] = 1;
     return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+}
+
+// What GetFileAttributesW and GetFileAttributesExW say about `path`, asked as the game does, and the last error right
+// after each: 1234 before it, so an untouched one shows.
+struct Attributes {
+    DWORD w, wError;
+    BOOL ex;
+    DWORD exError;
+    WIN32_FILE_ATTRIBUTE_DATA info;
+};
+extern "C" __declspec(dllexport) void attributesOf(const wchar_t* path, Attributes* out) {
+    memset(out, 0xAB, sizeof *out);
+    SetLastError(1234);
+    out->w = GetFileAttributesW(path);
+    out->wError = GetLastError();
+    SetLastError(1234);
+    out->ex = GetFileAttributesExW(path, GetFileExInfoStandard, &out->info);
+    out->exError = GetLastError();
 }
 
 // The game's archive signature switch (mov al,[rdx+8]; test al,1; sete dl; jmp), in executable memory,

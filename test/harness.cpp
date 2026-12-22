@@ -7,6 +7,7 @@
 // =rescan also changes the folder while the game runs: a new file is read, and a removed one falls to the next mod's;
 // =stream also has loose streamed files (loose\<mod>\stream): one replaces the archive's prop_a, one is added, and one
 // whose RSC8 header doesn't match its length is refused.
+// It also asks the stand-in for files' attributes, among them those of rpf\added\new.rpf, which only the mods folder has.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
@@ -62,6 +63,46 @@ static std::string first(HANDLE h) {
     ReadFile(h, buf, 15, &n, nullptr);
     CloseHandle(h);
     return std::string(buf, n);
+}
+
+// What the stand-in's GetFileAttributesW and GetFileAttributesExW say about a path (fakegame.cpp's attributesOf).
+struct Attributes {
+    DWORD w, wError;
+    BOOL ex;
+    DWORD exError;
+    WIN32_FILE_ATTRIBUTE_DATA info;
+};
+using AttributesOf = void (*)(const wchar_t*, Attributes*);
+
+// Windows' own answers for `path`: kernelbase's functions, which the loader's hooks on kernel32's are not in.
+static Attributes windowsSays(const std::wstring& path) {
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    static const auto w = reinterpret_cast<DWORD(WINAPI*)(LPCWSTR)>(GetProcAddress(kb, "GetFileAttributesW"));
+    static const auto ex = reinterpret_cast<BOOL(WINAPI*)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID)>(GetProcAddress(kb, "GetFileAttributesExW"));
+    Attributes a;
+    memset(&a, 0xAB, sizeof a);
+    SetLastError(1234);
+    a.w = w(path.c_str());
+    a.wError = GetLastError();
+    SetLastError(1234);
+    a.ex = ex(path.c_str(), GetFileExInfoStandard, &a.info);
+    a.exError = GetLastError();
+    return a;
+}
+
+// Whether the stand-in is told about `asked` what Windows says about `file`, by both functions, last errors included.
+// `there`: whether `file` is meant to be there, so a test file that wasn't made doesn't pass. A miss is added to `wrong`.
+static void sameAttributes(AttributesOf ask, const std::wstring& asked, const std::wstring& file, bool there, std::string& wrong) {
+    Attributes got, want = windowsSays(file);
+    ask(asked.c_str(), &got);
+    const bool made = (want.w != INVALID_FILE_ATTRIBUTES) == there && (want.ex != FALSE) == there;
+    const bool wOk = made && got.w == want.w && got.wError == want.wError;
+    const bool exOk = made && got.ex == want.ex && got.exError == want.exError && memcmp(&got.info, &want.info, sizeof got.info) == 0;
+    char line[600];
+    snprintf(line, sizeof line, " [%S:%s%s W 0x%lX error %lu, wanted 0x%lX error %lu; ExW %d error %lu size %lu, wanted %d error %lu size %lu]",
+             asked.c_str(), wOk ? "" : " W", exOk ? "" : " ExW", got.w, got.wError, want.w, want.wError, got.ex, got.exError,
+             got.info.nFileSizeLow, want.ex, want.exError, want.info.nFileSizeLow);
+    if (!wOk || !exOk) wrong += line;
 }
 
 // harness.exe --title <folder with vicerpf_mods.dll> <game_scarlett_master.exe>: with one loose file, maps a copy of
@@ -135,27 +176,36 @@ static bool entryKept(HMODULE mod, const std::wstring& path) {
 // harness.exe --vodka <folder with vicerpf_mods.dll and larp-image-vodka.dll>: the mods folder on a real drive G:
 // under VODKA, whose CreateFileW (the title's import, fakevodka.dll here) turns every G:\ path into one below the game
 // folder. The folder is made drive G: for this test, the loader loaded from G:\, and the title opens G:\common.rpf:
-// the rebuilt G:\rpf\common.rpf has to be read, not the game's. Skipped where drive G: is in use already.
+// the rebuilt G:\rpf\common.rpf has to be read, not the game's. The attributes have to be the same files', and those of
+// G:\added\new.rpf the ones of the file only the mods folder has. Skipped where drive G: is in use already.
 static int checkVodka(const std::wstring& dir) {
     const std::wstring g = L"G:";
     if (GetDriveTypeW((g + sep).c_str()) != DRIVE_NO_ROOT_DIR) { printf("SKIP: drive %S is in use here\n", g.c_str()); return 0; }
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"rpf" + sep + L"added" + sep + L"new.rpf", "ADDED");
     put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
     put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
     if (!DefineDosDeviceW(0, g.c_str(), dir.c_str())) { printf("FAIL: could not make drive %S (error %lu)\n", g.c_str(), GetLastError()); return 1; }
     SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
-    std::string a = "not opened", b = "not opened";
+    std::string a = "not opened", b = "not opened", n = "not opened", wrong = " not asked";
     if (LoadLibraryW((g + sep + L"vicerpf_mods.dll").c_str())) {
         if (HMODULE game = LoadLibraryW((dir + sep + L"larp-image-vodka.dll").c_str())) {
             using Open = HANDLE (*)(const wchar_t*);
             auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
             a = first(open((g + sep + L"common.rpf").c_str()));
             b = first(open((g + sep + L"other.rpf").c_str()));
+            n = first(open((g + sep + L"added" + sep + L"new.rpf").c_str()));
+            auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
+            wrong.clear();
+            for (const std::wstring& f : {std::wstring(L"common.rpf"), L"added" + sep + L"new.rpf"}) sameAttributes(ask, g + sep + f, dir + sep + L"rpf" + sep + f, true, wrong);
+            sameAttributes(ask, g + sep + L"other.rpf", dir + sep + L"game" + sep + L"other.rpf", true, wrong);
+            sameAttributes(ask, g + sep + L"missing.rpf", dir + sep + L"game" + sep + L"missing.rpf", false, wrong);
         }
     }
     DefineDosDeviceW(DDD_REMOVE_DEFINITION, g.c_str(), nullptr);
-    bool ok = a == "MOD" && b == "OTHER";
-    printf("%s: with the mods folder on drive %S under VODKA, common.rpf read %s, other.rpf read %s\n", ok ? "PASS" : "FAIL", g.c_str(), a.c_str(), b.c_str());
+    bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty();
+    printf("%s: with the mods folder on drive %S under VODKA, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s\n",
+           ok ? "PASS" : "FAIL", g.c_str(), a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str());
     return ok ? 0 : 1;
 }
 
@@ -224,7 +274,20 @@ int wmain(int argc, wchar_t** argv) {
     put(dir + sep + L"game" + sep + L"pack" + sep + L"p" + sep + store, "PACKSTORE");
     put(dir + sep + L"rpf" + sep + L"gone.rpf", "GONE");
     put(dir + sep + L"game" + sep + L"gone.rpf", "GAMEGONE");
-    // HARNESS_SIGNED=all lists both rebuilt archives in rpf\vicerpf-signed.txt as written in place (the signature
+    // files only the mods folder has: one stays, one is removed after load like gone.rpf
+    const std::wstring added = L"added" + sep + L"new.rpf", addedGone = L"added" + sep + L"gone.rpf";
+    put(dir + sep + L"rpf" + sep + added, "ADDED");
+    put(dir + sep + L"rpf" + sep + addedGone, "ADDEDGONE");
+    // the rebuilt common.rpf's attributes and time differ from the game's, so either function shows whose it gave
+    {
+        const std::wstring common = dir + sep + L"rpf" + sep + L"common.rpf";
+        HANDLE h = CreateFileW(common.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        const FILETIME old{0, 0x01D00000};
+        SetFileTime(h, nullptr, nullptr, &old);
+        CloseHandle(h);
+        SetFileAttributesW(common.c_str(), FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+    }
+    // HARNESS_SIGNED=all lists every rebuilt archive in rpf\vicerpf-signed.txt as written in place (the signature
     // check stays on); =stale lists common.rpf with another size (it goes off, as with no list)
     wchar_t mode[8] = {};
     GetEnvironmentVariableW(L"HARNESS_SIGNED", mode, 8);
@@ -232,7 +295,7 @@ int wmain(int argc, wchar_t** argv) {
     DeleteFileW(list.c_str());
     if (mode[0]) {
         std::string text;
-        for (const wchar_t* n : {L"common.rpf", L"gone.rpf"}) {
+        for (const wchar_t* n : {L"common.rpf", L"gone.rpf", added.c_str(), addedGone.c_str()}) {
             WIN32_FILE_ATTRIBUTE_DATA d;
             GetFileAttributesExW((dir + sep + L"rpf" + sep + n).c_str(), GetFileExInfoStandard, &d);
             unsigned long long t = (static_cast<unsigned long long>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
@@ -280,6 +343,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     // listed at load, removed before the game opens it (an uninstall while the game runs)
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
+    DeleteFileW((dir + sep + L"rpf" + sep + addedGone).c_str());
     HMODULE game = LoadLibraryW(image.c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
@@ -369,9 +433,37 @@ int wmain(int argc, wchar_t** argv) {
         hs = first(open((L"\\\\?\\" + gameDir + sep + store).c_str()));
         hp = first(open((gameDir + sep + L"pack" + sep + L"p" + sep + store).c_str()));
     }
+    // attributes, asked as the game does before it opens an archive: a rebuilt or an added file's are the mods folder's,
+    // everything else's (a folder too, and one only the mods folder has) are what Windows says, with its last error
+    std::wstring log = dir + sep + L"vicerpf_mods.log";
+    auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
+    const std::wstring mods = dir + sep + L"rpf" + sep;
+    const int openLines = logLines(log, "open "), modLines = logLines(log, "  -> ");
+    std::string wrong;
+    sameAttributes(ask, added, mods + added, true, wrong);
+    sameAttributes(ask, drive + added, mods + added, true, wrong);
+    sameAttributes(ask, L"common.rpf", mods + L"common.rpf", true, wrong);
+    sameAttributes(ask, L"." + sep + store, mods + store, true, wrong);
+    if (exe) {
+        sameAttributes(ask, gameDir + sep + added, mods + added, true, wrong);
+        sameAttributes(ask, L"\\\\?\\" + gameDir + sep + L"common.rpf", mods + L"common.rpf", true, wrong);
+    }
+    sameAttributes(ask, L"third.rpf", looseArchive ? looseFiles[3].path : gameDir + sep + L"third.rpf", true, wrong);
+    sameAttributes(ask, L"other.rpf", gameDir + sep + L"other.rpf", true, wrong);
+    sameAttributes(ask, L"gone.rpf", gameDir + sep + L"gone.rpf", true, wrong);
+    sameAttributes(ask, L"pack", gameDir + sep + L"pack", true, wrong);
+    sameAttributes(ask, L"added", gameDir + sep + L"added", false, wrong);
+    sameAttributes(ask, addedGone, gameDir + sep + addedGone, false, wrong);
+    sameAttributes(ask, L"missing.rpf", gameDir + sep + L"missing.rpf", false, wrong);
+    sameAttributes(ask, L"no" + sep + L"missing.rpf", gameDir + sep + L"no" + sep + L"missing.rpf", false, wrong);
+    // none of it is logged as an open or counts toward the 400 that are: more calls than that, then an open still logs
+    Attributes one;
+    for (int i = 0; i < 250; i++) ask(L"common.rpf", &one);
+    const bool quiet = logLines(log, "open ") == openLines && logLines(log, "  -> ") == modLines;
+    const std::string an = first(open(added.c_str()));
+    const bool attributesOk = wrong.empty() && quiet && an == "ADDED" && logLines(log, "open ") == openLines + 1;
     bool hostOk = !exe || (ha == "MOD" && hs == "STORE" && hp == "PACKSTORE");
     // the read log: each ReadFile of the rebuilt common.rpf once (not again for the NtReadFile under it), the NtReadFile read too
-    std::wstring log = dir + sep + L"vicerpf_mods.log";
     int whole = logLines(log, "common.rpf 0x0 +0xF"), straight = logLines(log, "common.rpf 0x1 +0x2"), reopened = logLines(log, "common.rpf 0x2 +0x3");
     bool readsOk = whole == (exe ? 3 : 2) && straight == 1 && reopened == 1;
     using Sig = const unsigned char* (*)();
@@ -392,7 +484,7 @@ int wmain(int argc, wchar_t** argv) {
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1));
     // the entry point's bytes as the file has them, and the start-up behind it hooked instead
     bool entryOk = entryKept(game, image) && logLines(log, "left as it is; the start-up it goes on to, at ") == 1;
-    bool ok = entryOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk;
+    bool ok = entryOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
@@ -401,6 +493,8 @@ int wmain(int argc, wchar_t** argv) {
            loose[0] ? loose : L"none", lv, lc, lp, lm, lw, lu, third.c_str());
     if (rescan) printf("; after a rescan: a new file read %s, a removed one read %s", rl, rv);
     printf("; streaming registered: %s; vicerpf_stream_files %s: %s", registered.c_str(), listOk ? "right" : "WRONG", listed.c_str());
+    printf("; an added archive read %s, attributes %s%s, asking for them %s", an.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(),
+           quiet ? "logged nothing" : "LOGGED an open");
     printf("; the entry point's bytes %s", entryOk ? "kept" : "CHANGED (or the start-up not hooked)");
     printf("\n");
     return ok ? 0 : 1;
