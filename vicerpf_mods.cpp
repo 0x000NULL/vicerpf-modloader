@@ -1074,6 +1074,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     StreamFile* swapped = nullptr;  // the loose file registered in the archive file's place
     const uint32_t original = handle;
     bool before = false;            // swapped replaced a game file before this call too
+    bool again = false;             // the loose file of this name is registered already: its index is the answer
     if (handle >> 16 != g_rawId) {
         if (void* coll = g_collection(*g_registry, handle)) {
             type = vcall<uint32_t>(coll, kFileType, handle);
@@ -1085,13 +1086,17 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                 const uint64_t hash64 = vcall<uint64_t>(coll, kHash64, handle);
                 for (auto& f : g_stream) {
                     if (!f.ready || f.type != type || !((hash && f.hash == hash) || (hash64 && f.hash64 == hash64))) continue;
+                    // The game keeps the first index of a name it has and drops the second handle, but it stops (int3) if that
+                    // file is loaded just then. So it isn't asked again: a second session load and a later pack come here.
+                    if ((f.stock || f.added) && f.index && f.index != kRefused) {
+                        if (!f.stock) logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
+                        f.stock = again = true;
+                        *out = f.index;
+                        break;
+                    }
                     // a plain file in a resource's place (empty, cut or packed) skips the game's version check and is
                     // only found out when it loads
                     if (vcall<bool>(coll, kIsResource, handle) != f.resource) {
-                        if (f.added) {  // too late to leave it out: the game finds the name registered and keeps ours
-                            logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
-                            break;
-                        }
                         logf(L"stream %s: not used: the game's file of that name is %s and this one is %s; the game's is kept", f.file.c_str(),
                              f.resource ? L"a plain file" : L"a resource (RSC8)", f.resource ? L"a resource (RSC8)" : L"not");
                         f.ready = false;
@@ -1108,7 +1113,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     }
     // the game's RegisterStreamingFile returns nothing (rax is left over, 0xFFFFFFFF after a raw streamer file under
     // VODKA: issue #2): the streaming index is in *out
-    g_register(out, handle);
+    if (!again) g_register(out, handle);
     const bool refused = swapped && *out == kRefused;
     if (refused) g_register(out, original);  // nothing of the refused one is left in the store: the game's own goes in
     if (type != 0xFF) {
@@ -1116,7 +1121,6 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
         if (swapped && !refused) {
             swapped->index = *out;
             if (!before) logf(L"stream %s: replaces the game's (archive handle %08X)", swapped->file.c_str(), original);
-            if (swapped->added) logf(L"stream %s: the game has a file of this name too, registered after this one was added", swapped->file.c_str());
         } else if (swapped) {
             swapped->stock = before;
             if (*out != kRefused) {  // else the game has no store for the type yet: the loose file stays for the next time

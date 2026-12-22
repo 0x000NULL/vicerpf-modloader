@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -117,18 +118,20 @@ __attribute__((section(".text"), used)) const code::Block g_code = code::kBlock;
 // Streaming: the archive's files (collection 1) and the raw streamer's (collection 0, the loose files the loader gives
 // it). A file's type is its extension's (zdr 5, ztd 6, zld 7), its hash the joaat of its name without the extension.
 // prop_ver and prop_res are resources of version 0x1F, the one the models' store reads; the rest are plain files. Type 7
-// has no store until the second registerArchive.
+// has no store until the second registerArchive, and the archive has prop_twice only from then on. A name the store has
+// already keeps its first index, and the second handle is dropped (= in the list).
 struct FakeCollection {
     void* const* vtable;
     uint32_t id;
 };
 static void* g_collectionVt[128];
 static FakeCollection g_archive{g_collectionVt, 1}, g_raw{g_collectionVt, 0};
-static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd", "prop_ver.zdr", "prop_res.zdr", "late_d.zld"};
+static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd", "prop_ver.zdr", "prop_res.zdr", "late_d.zld", "prop_twice.zdr"};
 constexpr uint32_t kArchiveCount = sizeof kArchiveFiles / sizeof kArchiveFiles[0], kStoreVersion = 0x1F;
 static std::vector<std::string> g_rawFiles;
 static std::string g_registered;
 static int g_registerCount, g_passes;
+static std::map<std::string, uint32_t> g_store;  // type and name: the index
 
 static std::string fileOf(FakeCollection* c, uint32_t handle) {
     uint32_t i = handle & 0xFFFF;
@@ -192,8 +195,11 @@ extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
     // no store for the type, or another version than the store's: 0x0FFFFFFF and nothing registered (marked ! here)
     const int version = versionOf(c, handle);
     const bool refused = (collType(c, handle) == 7 && g_passes < 2) || (version >= 0 && version != static_cast<int>(kStoreVersion));
-    g_registered += (c == &g_raw ? "raw" : "arc") + std::string(refused ? "!" : ":") + stemOf(fileOf(c, handle)) + " ";
-    *out = refused ? 0x0FFFFFFF : ++g_registerCount;
+    uint32_t none = 0;
+    uint32_t& index = refused ? none : g_store[std::to_string(collType(c, handle)) + stemOf(fileOf(c, handle))];
+    g_registered += (c == &g_raw ? "raw" : "arc") + std::string(refused ? "!" : index ? "=" : ":") + stemOf(fileOf(c, handle)) + " ";
+    if (!refused && !index) index = ++g_registerCount;
+    *out = refused ? 0x0FFFFFFF : index;
     // The game's RegisterStreamingFile returns nothing: rax is what its last call left, 0xFFFFFFFF after a loose
     // (raw streamer) file under VODKA (vicerpf-modloader issue #2). The index is only in *out.
     return c == &g_raw ? reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(0xFFFFFFFF)) : nullptr;
@@ -204,7 +210,7 @@ extern "C" __declspec(dllexport) const char* registerArchive() {
     g_passes++;
     auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
     uint32_t out = 0;
-    for (uint32_t i = 0; i < kArchiveCount; i++) reg(&out, (1u << 16) | i);
+    for (uint32_t i = 0; i < kArchiveCount - (g_passes < 2); i++) reg(&out, (1u << 16) | i);
     return g_registered.c_str();
 }
 

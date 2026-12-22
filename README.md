@@ -130,7 +130,8 @@ a game file of its name is replaced, never doubled. The game reads the cars afte
 isn't registered yet. A type the start-up packs have no file of waits until the game has registered one, and then none for
 2 seconds. The functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the
 log says so. Without the start-up packs' function they still work by the 2 second rule, but a new car's model comes too
-late.
+late. A loose file is registered once: when the game brings a file of its name again, in a later pack or when a save is
+loaded a second time, it gets the index it had.
 These are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,

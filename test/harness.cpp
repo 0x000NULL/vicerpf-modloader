@@ -336,11 +336,12 @@ int wmain(int argc, wchar_t** argv) {
     // files the loader or the game has to refuse, with the game's own kept: another version of the game (the low 4 bits of
     // the size words, with a header that fits) over prop_ver and as a new name, plain bytes over the resource prop_res, an
     // empty file. late_d's type has no store at first, so it is refused once and used the next time.
+    // prop_twice is added as new, and then the game has a file of that name in its second pass.
     const std::wstring sdir = lroot + sep + L"amod" + sep + L"stream" + sep;
     const char otherVersion[] = "RSC8\x11\x1f" "AB\x12\0\0\0\x02\0\0\0" "0123456789abcdef";
     struct { const wchar_t* name; const char* bytes; DWORD size; } const refusedFiles[] = {
         {L"prop_ver.zdr", otherVersion, sizeof otherVersion - 1}, {L"prop_wrong.zdr", otherVersion, sizeof otherVersion - 1},
-        {L"prop_res.zdr", "PLAIN", 5}, {L"prop_empty.zdr", "", 0}, {L"late_d.zld", "STREAM", 6}};
+        {L"prop_res.zdr", "PLAIN", 5}, {L"prop_empty.zdr", "", 0}, {L"late_d.zld", "STREAM", 6}, {L"prop_twice.zdr", "STREAM", 6}};
     // a path of more than 255 bytes (100 two-byte letters): the game would cut it
     const std::wstring longStream = sdir + std::wstring(100, L'\u00e9') + sep + L"prop_long.zdr";
     DeleteFileW(longStream.c_str());
@@ -415,18 +416,19 @@ int wmain(int argc, wchar_t** argv) {
     std::string registered = startup ? startupSets() : registerArchive();
     // a loose file with no game file of its name is added only once its type has gone quiet for 2 s, so the first
     // pass replaces prop_a (by its 64-bit key: an archive's models have no 32-bit hash) and adds nothing; the
-    // second, after the pause, adds prop_new. With the start-up packs' function the first pass adds it, with no pause
+    // second, after the pause, adds prop_new. With the start-up packs' function the first pass adds it, with no pause.
+    // No loose file that is registered already is given to the game again in the second pass (raw= or arc= of its name)
     std::string firstPass;
     if (stream) {
         firstPass = registered;
         if (!startup) Sleep(2200);
         registered = registerArchive();
     }
-    const char* wantRegistered = startup ? "raw:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
-                                 : stream ? "raw:prop_a raw!prop_wrong raw:prop_new arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d "
+    const char* wantRegistered = startup ? "arc=prop_b arc=tex_c arc=prop_ver arc=prop_res raw:late_d "
+                                 : stream ? "raw:prop_twice raw!prop_wrong raw:prop_new arc=prop_b arc=tex_c arc=prop_ver arc=prop_res raw:late_d "
                                         : "arc:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res arc!late_d ";
-    // vicerpf_stream_files (the README's "For plugins"): the three files the game registered, prop_a and late_d replacing the
-    // archive's and prop_new added (the stand-in's types 5 and 7); not the refused ones or the second mod's prop_a. max is kept.
+    // vicerpf_stream_files (the README's "For plugins"): the four files the game registered, prop_a and late_d replacing the
+    // archive's, prop_new added and prop_twice both (the stand-in's types 5 and 7); not the refused ones or the second mod's prop_a. max is kept.
     struct StreamFile { char name[256]; uint32_t hash, type; uint64_t key; uint32_t index, flags; };
     static_assert(sizeof(StreamFile) == 280, "the README's layout");
     using StreamFiles = uint32_t (*)(StreamFile*, uint32_t);
@@ -434,20 +436,21 @@ int wmain(int argc, wchar_t** argv) {
     bool listOk = listFiles != nullptr;
     std::string listed;
     if (listOk) {
-        StreamFile got[4];
+        StreamFile got[5];
         memset(got, 0xAB, sizeof got);
-        const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 4);
-        listOk = count == (stream ? 3u : 0u) && one == count && all == count && static_cast<unsigned char>(got[3].name[0]) == 0xAB;
-        for (uint32_t i = 0; i < all && i < 4; i++) {
+        const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 5);
+        listOk = count == (stream ? 4u : 0u) && one == count && all == count && static_cast<unsigned char>(got[4].name[0]) == 0xAB;
+        for (uint32_t i = 0; i < all && i < 5; i++) {
             const StreamFile& f = got[i];
             listed += std::string(f.name) + ":" + std::to_string(f.flags) + " ";
-            const uint32_t want = strcmp(f.name, "prop_a") == 0 || strcmp(f.name, "late_d") == 0 ? 1u : strcmp(f.name, "prop_new") == 0 ? 2u : 0u;
+            const uint32_t want = strcmp(f.name, "prop_a") == 0 || strcmp(f.name, "late_d") == 0 ? 1u : strcmp(f.name, "prop_new") == 0 ? 2u : strcmp(f.name, "prop_twice") == 0 ? 3u : 0u;
             listOk = listOk && want && f.flags == want && f.type == (f.name[0] == 'l' ? 7u : 5u) && f.key && f.index && f.index != 0x0FFFFFFF;
         }
-        listOk = listOk && (!stream || (got[0].index != got[1].index && got[1].index != got[2].index && got[0].index != got[2].index));
+        for (uint32_t i = 0; listOk && i < all; i++)
+            for (uint32_t j = 0; j < i; j++) listOk = listOk && got[i].index != got[j].index;
     }
     const bool firstOk = !stream || firstPass == std::string("raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ") +
-                                                     (startup ? "raw!prop_wrong raw:prop_new " : "");
+                                                     (startup ? "raw:prop_twice raw!prop_wrong raw:prop_new " : "");
     char rl[16] = "", rv[16] = "";
     if (rescan) {
         put(late, "LATE");
@@ -525,6 +528,7 @@ int wmain(int argc, wchar_t** argv) {
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
                            logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
+                           logLines(log, "prop_twice.zdr: added") == 1 && logLines(log, "prop_twice.zdr: the game has a file of this name too") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1 &&
                            logLines(log, "prop_empty.zdr: not used: it is empty") == 1 &&
