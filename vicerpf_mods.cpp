@@ -91,7 +91,7 @@ void findMods(const std::wstring& dir, const std::wstring& rel, std::vector<std:
         } else if (rel.empty() && lower(n) == L"vicerpf-signed.txt") {
             continue;  // vicerpf's list of the files it wrote in place (allSigned), not a file of the game
         } else if (const std::wstring bad = archiveProblem(dir + kSep + n); !bad.empty()) {
-            logf(L"%s: not used: %s; the game's own is kept", (dir + kSep + n).c_str(), bad.c_str());
+            logf(L"%s: not used: %s", (dir + kSep + n).c_str(), bad.c_str());
         } else {
             out.emplace_back(lower(rel + kSep + n), dir + kSep + n);
         }
@@ -1052,6 +1052,10 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                     // a plain file in a resource's place (empty, cut or packed) skips the game's version check and is
                     // only found out when it loads
                     if (vcall<bool>(coll, kIsResource, handle) != f.resource) {
+                        if (f.added) {  // too late to leave it out: the game finds the name registered and keeps ours
+                            logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
+                            break;
+                        }
                         logf(L"stream %s: not used: the game's file of that name is %s and this one is %s; the game's is kept", f.file.c_str(),
                              f.resource ? L"a plain file" : L"a resource (RSC8)", f.resource ? L"a resource (RSC8)" : L"not");
                         f.ready = false;

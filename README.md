@@ -73,7 +73,7 @@ Nothing gets rebuilt. The game reads them where it would have read its own.
   `common.rpf`. Any of the game's mounts works the same way: `common`, `platform`, `update`.
 - An archive the game mounts through a changeset (weapon metadata, the language archives) can't be loose. The game
   crashes at start, even with its own file. Put those in a rebuilt archive in `rpf\`. The log has a line for each
-  loose `.rpf` under `platform`.
+  loose `.rpf` under `platform` that is there at start.
 - `mods\loose\mymod\g\common.rpf` is a whole file below the game folder. It's opened in place of the game's
   `common.rpf` the same way a rebuilt one in `rpf\` is.
 - When two mods have the same file, the one whose folder name comes first wins and the log names the other. A file in
@@ -95,7 +95,7 @@ stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths a
 full path is longer is left out and logged. That goes for the streamed files below too.
 
 Under VODKA, loose files don't work from a real drive G: yet, apart from whole files in `loose\<mod>\g\`. Keep the mods
-folder on another drive.
+folder on another drive. This limit is from the code, it hasn't been tried in the game.
 
 Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan` and `stream`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
@@ -116,8 +116,9 @@ match its length. Compressed forms don't load: a deflated `.ztyp` crashed the ga
 A file the game can't use is left out, and the game keeps its own. The log says `not used` and why:
 
 - the file is empty
-- the game's file is a resource and the loose one is a plain file, or the other way around. A copy that was cut short
-  or an entry saved without `--loose` looks like that
+- the game's file is a resource and the loose one is a plain file, or the other way around. An entry saved without
+  `--loose` looks like that. So does a copy that lost its start. A new name isn't checked for this, because there is no
+  file of the game to compare it with
 - the game refused it, because it was made for another version of the game. A new name is `not added` then
 
 How: the game registers each streamed file of an archive with `RegisterStreamingFile(out, handle)`. The loader puts

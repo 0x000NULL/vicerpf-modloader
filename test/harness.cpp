@@ -356,6 +356,18 @@ int wmain(int argc, wchar_t** argv) {
         DeleteFileW(f.path.c_str());
         if (loose[0] && (!f.archive || looseArchive)) put(f.path, f.text);
     }
+    // =archive also: one that is all zeros (a copy that stopped) is left out, one under platform gets its warning
+    const std::wstring zeroRpf = lroot + sep + L"amod" + sep + L"common" + sep + L"zero.rpf", packRpf = lroot + sep + L"bmod" + sep + L"platform" + sep + L"pack.rpf";
+    DeleteFileW(zeroRpf.c_str());
+    DeleteFileW(packRpf.c_str());
+    if (looseArchive) {
+        put(packRpf, "LOOSEARCH");
+        put(zeroRpf, "");
+        HANDLE h = CreateFileW(zeroRpf.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD n = 0;
+        if (h == INVALID_HANDLE_VALUE || !WriteFile(h, "\0\0\0\0\0\0\0", 8, &n, nullptr)) { printf("FAIL: could not write zero.rpf\n"); return 1; }
+        CloseHandle(h);
+    }
     put(dir + sep + L"game" + sep + L"third.rpf", "ORIG3");
     put(dir + sep + L"rpf" + sep + L"third.rpf", "");  // a copy that stopped: the loose one or the game's own is read
     bool wantOff = wcscmp(mode, L"all") != 0 || looseArchive;
@@ -501,7 +513,9 @@ int wmain(int argc, wchar_t** argv) {
     } else {
         looseOk = strcmp(lv, "ARCHIVE") == 0 && third == "ORIG3";
     }
-    looseOk = looseOk && logLines(log, "third.rpf: not used: it is empty") == 1;
+    looseOk = looseOk && logLines(log, "third.rpf: not used: it is empty") == 1 &&
+              logLines(log, "zero.rpf: not used: it starts with zeros") == (looseArchive ? 1 : 0) &&
+              logLines(log, "pack.rpf: an archive the game mounts through a changeset") == (looseArchive ? 1 : 0);
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
                            logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
