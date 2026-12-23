@@ -460,22 +460,28 @@ int wmain(int argc, wchar_t** argv) {
     // 2: the archive has no prop_a and no prop_twice this time. prop_twice was added as new once, so it is put back.
     //    prop_a only ever replaced the game's file: it waits, and isn't listed.
     // 3: no drop, and the archive has both again: prop_a goes in, prop_twice keeps its index.
+    // 4: a drop, and from here on the stores answer for no name: every file goes in again and stays listed.
+    // 5: no drop: the archive's names are asked again, as in 0.2.5, and keep their index. prop_new isn't added a second time.
     if (stream) {
         auto dropFiles = reinterpret_cast<void (*)(bool)>(GetProcAddress(game, "dropFiles"));
         auto allFiles = reinterpret_cast<void (*)()>(GetProcAddress(game, "allFiles"));
         auto takePropA = reinterpret_cast<void (*)()>(GetProcAddress(game, "takePropA"));
+        auto blindStores = reinterpret_cast<void (*)()>(GetProcAddress(game, "blindStores"));
         const std::string rest = "arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d ", kept = "arc=prop_b arc=tex_c arc=prop_ver arc=prop_res ";
         // the files with a new index, then those with the one they had
         struct { std::string registered, fresh, same; } const steps[] = {
             {"raw=prop_a " + rest + "raw:prop_twice " + (startup ? "raw:prop_new " : ""), startup ? "prop_a:1 late_d:1 prop_twice:3 prop_new:2 " : "prop_a:1 late_d:1 prop_twice:3 ", startup ? "" : "prop_new:2 "},
             {rest + (startup ? "raw:prop_twice raw:prop_new " : ""), startup ? "late_d:1 prop_twice:2 prop_new:2 " : "late_d:1 ", startup ? "" : "prop_a:1 prop_twice:3 prop_new:2 "},
-            {"raw:prop_a " + kept + (startup ? "" : "raw:prop_twice "), startup ? "prop_a:1 " : "prop_a:1 prop_twice:3 ", startup ? "late_d:1 prop_twice:3 prop_new:2 " : "late_d:1 prop_new:2 "}};
+            {"raw:prop_a " + kept + (startup ? "" : "raw:prop_twice "), startup ? "prop_a:1 " : "prop_a:1 prop_twice:3 ", startup ? "late_d:1 prop_twice:3 prop_new:2 " : "late_d:1 prop_new:2 "},
+            {"raw:prop_a " + rest + "raw:prop_twice " + (startup ? "raw:prop_new " : ""), startup ? "prop_a:1 late_d:1 prop_twice:3 prop_new:2 " : "prop_a:1 late_d:1 prop_twice:3 ", startup ? "" : "prop_new:2 "},
+            {"raw=prop_a " + kept + "raw=late_d raw=prop_twice ", "", "prop_a:1 late_d:1 prop_twice:3 prop_new:2 "}};
         std::map<std::string, uint32_t> last;
         for (uint32_t i = 0; listOk && i < 4; i++) last[got[i].name] = got[i].index;
-        for (int step = 0; step < 3 && listOk; step++) {
+        for (int step = 0; step < 5 && listOk; step++) {
             if (step == 2) allFiles();
-            else dropFiles(step == 1);
+            else if (step < 4) dropFiles(step == 1);
             if (step == 0) takePropA();
+            if (step == 3) blindStores();
             const std::string all = startup ? startupSets() : registerArchive();
             StreamFile now[5];
             const uint32_t count = listFiles(now, 5);
@@ -576,7 +582,7 @@ int wmain(int argc, wchar_t** argv) {
               logLines(log, "pack.rpf: an archive the game mounts through a changeset") == (looseArchive ? 1 : 0);
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
-                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 3 : 1) &&
+                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 4 : 1) &&
                            logLines(log, "prop_twice.zdr: added") == (startup ? 2 : 1) &&
                            logLines(log, "prop_twice.zdr: the game has a file of this name too") == (startup ? 2 : 1) &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&

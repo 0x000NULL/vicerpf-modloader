@@ -214,8 +214,10 @@ static FakeStore g_stores[] = {{g_storeVt, 5}, {g_storeVt, 6}, {g_storeVt, 7}};
 extern "C" void* getStoreImpl(uint32_t type) { return type < 5 || type > 7 || (type == 7 && g_passes < 2) ? nullptr : &g_stores[type - 5]; }
 extern "C" bool storeWide(FakeStore* s) { return s->type == 5; }
 static std::map<std::pair<uint32_t, uint64_t>, uint32_t> g_keys;  // type and key: the index
+static bool g_blind;  // the stores answer for no name, as the game's archive store does
+extern "C" __declspec(dllexport) void blindStores() { g_blind = true; }
 extern "C" uint32_t* storeFind(FakeStore* s, uint32_t* out, const StoreKey* k) {
-    auto at = k->kind == (s->type == 5 ? 4u : 3u) ? g_keys.find({s->type, k->key}) : g_keys.end();
+    auto at = !g_blind && k->kind == (s->type == 5 ? 4u : 3u) ? g_keys.find({s->type, k->key}) : g_keys.end();
     *out = at == g_keys.end() ? 0xFFFFFFFF : at->second - firstOf(s->type);
     return out;
 }

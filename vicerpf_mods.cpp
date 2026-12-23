@@ -1097,14 +1097,15 @@ void addNew(ULONGLONG quiet) {
 // The lock only after the game's function: that one runs hkRegister thousands of times, and each takes it.
 // A file the game dropped with the last session has no index until it is registered again. One that was added as new goes in
 // again here, also if the game had brought a file of its name later on. One that only ever replaced a game file waits for
-// that file, as in 0.2.5: its pack may come later, or not at all this session.
+// that file, as in 0.2.5: its pack may come later, or not at all this session. One whose store had no place for it right after
+// it was registered is left alone: that store can't tell whether it was dropped (the archives' answers for no name).
 uint64_t hkStartupSets() {
     g_inStartup = true;
     const uint64_t r = g_startupSets();
     g_inStartup = false;
     std::lock_guard<std::mutex> lock(g_streamLock);
     for (auto& f : g_stream) {
-        if (!g_storeOf || !(f.added || f.stock) || stillRegistered(f)) continue;
+        if (!g_storeOf || !(f.added || f.stock) || f.slot == kNoSlot || stillRegistered(f)) continue;
         f.index = kRefused, f.slot = kNoSlot;
         if (f.added) f.added = f.stock = f.kept = false;
     }
@@ -1186,7 +1187,8 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
 // The loose streamed files the game registered, for plugins (ViceHook lists the clip dictionaries, type 67): the layout is
 // in the README, "For plugins". Fills up to `max` of them into `out` and returns how many there are; max 0 counts them.
 // One the game dropped isn't listed from the end of the start-up packs' function until it is registered again. Between the
-// drop and that point the index is still the old one: the loader isn't told when the game drops a file.
+// drop and that point the index is still the old one: the loader isn't told when the game drops a file. Without that function
+// or the stores' lookup (the log says so), and for a file whose store can't be asked, it stays the old one.
 struct vicerpf_stream_file {
     char name[256];  // the file name without folder or extension, UTF-8, 0-ended (cut at 255 bytes)
     uint32_t hash;   // the game's 32-bit hash of the name (0 for a model: the game keys those by `key`)

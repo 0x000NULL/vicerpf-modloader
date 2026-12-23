@@ -164,8 +164,9 @@ uint32_t vicerpf_stream_files(struct vicerpf_stream_file* out, uint32_t max);
 It fills up to `max` records into `out` and returns how many files there are, so `max` 0 counts them. It can be
 called from any thread at any time. It lists only files the game has registered, so it gives 0 before that. A file
 refused at start, or one still waiting to be added, isn't listed. When the game drops files at a save load, their old
-indexes are listed until its start-up packs are in again, so read the list after the load, not during it. Check the size
-is 280 before you read records, and refuse a loader with another layout.
+indexes are listed until its start-up packs are in again, so read the list after the load, not during it. If the log says
+the start-up packs' function or the streaming stores' lookup was not found, an old index stays until the game registers
+the file again. Check the size is 280 before you read records, and refuse a loader with another layout.
 
 ## The log
 
@@ -307,8 +308,9 @@ DLL named `victory-image-test.dll`. What it checks:
   (a line with another size) patched again
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
   type, key and index, and keep to `max`. An empty file, a plain file over a resource and a resource of another
-  version have to be left out, with the game's own registered. Then the stand-in drops every file twice, as a save load
-  may: each loose file has to come back with a new index, also when something else took its name first
+  version have to be left out, with the game's own registered. Then the stand-in drops every file, as a save load may:
+  each loose file the archive brings again has to get a new index, also when something else took its name first. With
+  stores that answer for no name, the files have to stay listed and none may be registered twice
 - with `HARNESS_LOOSE=startup`, the same files come in through the stand-in's start-up packs' function, and the new
   one has to be registered when it returns. After a drop, a file added as new has to come back even if the archive that
   also had one of its name doesn't
