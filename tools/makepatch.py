@@ -1,0 +1,239 @@
+"""Makes the .bin files of a mod's patch folder: new bytes for ranges of the game's own files (README, "Patched ranges").
+
+    python tools/makepatch.py diff <game's file> <changed copy> <folder>
+        one .bin for each range where the two differ. They have to be the same size.
+    python tools/makepatch.py range <game's file> <offset> <new bytes> <out.bin> [--zlib <room>]
+        one .bin that puts the file <new bytes> at <offset>. With --zlib the bytes are compressed first and filled up
+        with zeros to <room> bytes, the size the block has in the game's file. Zopfli is used for a block zlib can't
+        get small enough, where it is installed (pip install zopfli).
+    python tools/makepatch.py check <game's file> <file.bin>...
+        whether the loader would take each .bin for this file. It doesn't look for overlaps between them.
+    python tools/makepatch.py selftest
+
+Offsets and sizes are decimal, or hexadecimal with 0x. The game's file is only read. The .bin files go in
+mods\\loose\\<mod>\\patch\\<the file's path below the game folder>\\.
+"""
+import pathlib
+import struct
+import sys
+import tempfile
+import zlib
+
+HEADER = struct.Struct("<8sQQIIQ")  # PatchHeader in vicerpf_mods.cpp
+MAGIC = b"VPATCH01"
+MOST = 64 << 20  # the longest range the loader takes
+STEP = 1 << 20
+GAP = 64         # changes closer than this go in one .bin
+
+
+class Stop(Exception):
+    pass
+
+
+def fnv1a(data):
+    h = 0xCBF29CE484222325
+    for b in data:
+        h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def read_at(path, offset, n):
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(n)
+
+
+def write_patch(game, offset, new, out):
+    """One .bin for the bytes NEW at OFFSET of GAME. Gives a line that says what it holds."""
+    size = game.stat().st_size
+    if not new or len(new) > MOST:
+        raise Stop(f"a range has to be 1 byte to {MOST} bytes long, not {len(new)}")
+    if offset < 0 or offset + len(new) > size:
+        raise Stop(f"{len(new)} bytes at 0x{offset:X} reach past the end of {game.name} ({size} bytes)")
+    old = read_at(game, offset, len(new))
+    if old == new:
+        raise Stop(f"{game.name} already has these bytes at 0x{offset:X}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(HEADER.pack(MAGIC, offset, size, len(new), 0, fnv1a(old)) + new)
+    return f"{out}: {len(new)} bytes at 0x{offset:X}"
+
+
+def differences(a, b):
+    """[start, end) of each range where files A and B differ."""
+    start = end = None
+    at = 0
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(STEP), fb.read(STEP)
+            if not x:
+                break
+            if x != y:
+                for p in range(0, len(x), 4096):
+                    if x[p:p + 4096] == y[p:p + 4096]:
+                        continue
+                    for i in range(p, min(p + 4096, len(x))):
+                        if x[i] == y[i]:
+                            continue
+                        here = at + i
+                        if start is not None and (here - end >= GAP or here - start >= MOST):
+                            yield start, end
+                            start = None
+                        if start is None:
+                            start = here
+                        end = here + 1
+            at += len(x)
+    if start is not None:
+        yield start, end
+
+
+def diff(game, changed, folder):
+    if game.stat().st_size != changed.stat().st_size:
+        raise Stop("the two files differ in size. A patch can only replace bytes, not add or remove any")
+    if folder.is_dir() and any(folder.glob("*.bin")):
+        raise Stop(f"{folder} already has .bin files. Take them out first: where two overlap, only one is used")
+    lines = [write_patch(game, start, read_at(changed, start, end - start), folder / f"{start:012X}.bin") for start, end in differences(game, changed)]
+    if not lines:
+        raise Stop("the two files are the same")
+    return "\n".join(lines)
+
+
+def squeeze(data, room):
+    """DATA as a zlib stream, filled up with zeros to ROOM bytes."""
+    for level in (9, 8, 7, 6):
+        for memory in (9, 8):
+            for strategy in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FILTERED):
+                c = zlib.compressobj(level, zlib.DEFLATED, 15, memory, strategy)
+                z = c.compress(data) + c.flush()
+                if len(z) <= room:
+                    return z.ljust(room, b"\0")
+    try:
+        import zopfli.zlib
+    except ImportError:
+        raise Stop(f"the new block doesn't fit in {room} bytes with zlib. Zopfli packs tighter: pip install zopfli")
+    for rounds in (15, 200, 1000):
+        z = zopfli.zlib.compress(data, numiterations=rounds)
+        if len(z) <= room:
+            return z.ljust(room, b"\0")
+    raise Stop(f"the new block doesn't fit in {room} bytes, with Zopfli either")
+
+
+def patch_range(game, offset, new, out, room=None):
+    if room is not None:
+        stream = zlib.decompressobj()
+        try:
+            old = stream.decompress(read_at(game, offset, room))
+        except zlib.error:
+            raise Stop(f"there is no zlib block at 0x{offset:X} of {game.name}")
+        if not stream.eof:
+            raise Stop(f"the zlib block at 0x{offset:X} of {game.name} is longer than {room} bytes")
+        if len(old) != len(new):
+            raise Stop(f"the block there holds {len(old)} bytes and the new one {len(new)}. They have to be the same")
+        new = squeeze(new, room)
+    return write_patch(game, offset, new, out)
+
+
+def check(game, file):
+    """None when the loader would take FILE for GAME, or why not."""
+    raw = file.read_bytes()
+    if len(raw) <= HEADER.size or raw[:8] != MAGIC:
+        return "it is not a patch file"
+    _, offset, size, length, zero, stock = HEADER.unpack_from(raw)
+    if zero or length != len(raw) - HEADER.size or length > MOST:
+        return "its header is wrong"
+    if size != game.stat().st_size:
+        return f"it is made for a file of {size} bytes, and this one has {game.stat().st_size}"
+    old = read_at(game, offset, length)
+    if len(old) != length or fnv1a(old) != stock:
+        return "it is made for other bytes than this file has there"
+    return None
+
+
+def selftest():
+    def stops(what, f, *args):
+        try:
+            f(*args)
+        except Stop:
+            return
+        raise SystemExit(f"selftest FAILED: {what} was not refused")
+
+    def expect(what, ok):
+        if not ok:
+            raise SystemExit(f"selftest FAILED: {what}")
+
+    def patched(game, folder):
+        data = bytearray(game.read_bytes())
+        for f in sorted(folder.glob("*.bin")):
+            raw = f.read_bytes()
+            offset = HEADER.unpack_from(raw)[1]
+            data[offset:offset + len(raw) - HEADER.size] = raw[HEADER.size:]
+        return bytes(data)
+
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        game, changed, new = t / "game.rpf", t / "changed.rpf", t / "new"
+        # the layout, byte for byte
+        game.write_bytes(b"0123456789")
+        patch_range(game, 4, b"xyz", t / "one.bin")
+        want = b"VPATCH01" + bytes([4] + [0] * 7 + [10] + [0] * 7 + [3] + [0] * 7) + fnv1a(b"456").to_bytes(8, "little") + b"xyz"
+        expect("the layout", (t / "one.bin").read_bytes() == want and fnv1a(b"a") == 0xAF63DC4C8601EC8C)
+        expect("a good patch", check(game, t / "one.bin") is None)
+        stops("a range past the end", patch_range, game, 8, b"xyz", t / "no.bin")
+        stops("a range without a change", patch_range, game, 0, b"012", t / "no.bin")
+        # differences at the start, the end, over a read's edge, close together and apart
+        old = bytes(i * 7 % 251 for i in range(2 * STEP + 5000))
+        now = bytearray(old)
+        for i in (0, 10, 5000, STEP - 1, STEP, STEP + 63, 2 * STEP + 4999):
+            now[i] ^= 0xFF
+        game.write_bytes(old)
+        changed.write_bytes(now)
+        diff(game, changed, t / "d")
+        expect("diff gives the changed file", patched(game, t / "d") == now)
+        expect("diff joins what is close", len(list((t / "d").glob("*.bin"))) == 4)
+        expect("a patch for other bytes", check(changed, t / "d" / f"{0:012X}.bin") is not None)
+        expect("a patch for another size", check(game, t / "one.bin") is not None)
+        expect("a file that is no patch", check(game, changed) is not None)
+        stops("a folder in use", diff, game, changed, t / "d")
+        stops("equal files", diff, game, game, t / "e")
+        changed.write_bytes(now[:-1])
+        stops("another size", diff, game, changed, t / "e")
+        # a compressed block
+        block = b"some text, " * 400
+        z = zlib.compress(block, 1)
+        room = len(z) + 8
+        game.write_bytes(b"head" + z.ljust(room, b"\0") + b"tail")
+        patch_range(game, 4, block.replace(b"text", b"TEXT"), t / "z" / "z.bin", room)
+        after = patched(game, t / "z")
+        expect("a compressed block", zlib.decompressobj().decompress(after[4:4 + room]) == block.replace(b"text", b"TEXT") and after[4 + room:] == b"tail")
+        stops("a block of another size", patch_range, game, 4, block + b"!", t / "no.bin", room)
+        stops("less room than the block has", patch_range, game, 4, block, t / "no.bin", len(z) - 8)
+        stops("a place without a block", patch_range, game, 0, block, t / "no.bin", room)
+    print("selftest: PASS")
+
+
+def main(args):
+    path = pathlib.Path
+    if args == ["selftest"]:
+        selftest()
+    elif len(args) == 4 and args[0] == "diff":
+        print(diff(*map(path, args[1:])))
+    elif args[:1] == ["range"] and (len(args) == 5 or len(args) == 7 and args[5] == "--zlib"):
+        room = int(args[6], 0) if len(args) == 7 else None
+        print(patch_range(path(args[1]), int(args[2], 0), path(args[3]).read_bytes(), path(args[4]), room))
+    elif len(args) >= 3 and args[0] == "check":
+        bad = 0
+        for f in args[2:]:
+            why = check(path(args[1]), path(f))
+            print(f"{f}: {'good' if why is None else 'NOT used: ' + why}")
+            bad += why is not None
+        return 1 if bad else 0
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Stop, OSError, ValueError) as e:
+        sys.exit(f"Stopped: {e}")
