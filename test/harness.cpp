@@ -326,7 +326,7 @@ int wmain(int argc, wchar_t** argv) {
     bool looseArchive = wcscmp(loose, L"archive") == 0, rescan = wcscmp(loose, L"rescan") == 0, startup = wcscmp(loose, L"startup") == 0,
          stream = startup || wcscmp(loose, L"stream") == 0;
     const std::wstring streamFiles[] = {lroot + sep + L"amod" + sep + L"stream" + sep + L"prop_a.zdr",
-                                        lroot + sep + L"amod" + sep + L"stream" + sep + L"sub" + sep + L"prop_new.zdr",
+                                        lroot + sep + L"amod" + sep + L"stream" + sep + L"sub" + sep + L"prop_new.zmt",
                                         lroot + sep + L"bmod" + sep + L"stream" + sep + L"prop_a.zdr"};
     for (auto& f : streamFiles) {
         DeleteFileW(f.c_str());
@@ -582,7 +582,8 @@ int wmain(int argc, wchar_t** argv) {
               logLines(log, "pack.rpf: an archive the game mounts through a changeset") == (looseArchive ? 1 : 0);
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
-                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 4 : 1) &&
+                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zmt: added") == (startup ? 4 : 1) &&
+                           logLines(log, "If the game opens it by its path") == (startup ? 4 : 1) &&
                            logLines(log, "prop_twice.zdr: added") == (startup ? 2 : 1) &&
                            logLines(log, "prop_twice.zdr: the game has a file of this name too") == (startup ? 2 : 1) &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&

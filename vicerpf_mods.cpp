@@ -1090,7 +1090,9 @@ void addNew(ULONGLONG quiet) {
         f.added = true;
         f.index = index;
         f.slot = slotOf(f);
-        logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
+        // water.zmt and carparks.zmt are data files the game opens by path: added here, nothing ever asks for them
+        logf(L"stream %s: added (streaming index %08X)%s", f.file.c_str(), index,
+             endsWith(lower(f.file), L".zmt") ? L". No game file of that name was replaced. If the game opens it by its path, as it does water.zmt, put it under loose\\<mod>\\<mount>\\ instead (see the README)" : L"");
     }
 }
 

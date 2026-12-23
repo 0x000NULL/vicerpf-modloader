@@ -142,6 +142,16 @@ in `mods\loose\<mod>\stream\`, in any folders below it. A file there with the sa
 archives is used in its place. A file no archive has is added, so the game can stream it by its name. A new prop
 needs both its model and an archetype for it in a loose `.ztyp`.
 
+Some `.zmt` files are not streamed. The game opens them by their path, so a copy in `stream\` is only added and
+nothing reads it. The log says so on that file's `added` line. The water and the car parks are like that. Put them
+under the mount instead, as in "Loose files" above:
+
+- `mods\loose\<mod>\platform\levels\americas\water.zmt`
+- `mods\loose\<mod>\platform\levels\americas\ai\carparks.zmt`
+
+They have to be the decoded files, which start with `PSIN`. `vicerpf cat` without `--loose` writes them that way. This
+is from the game's code, it hasn't been tried in the game yet.
+
 A loose resource is its 16-byte `RSC8` header and then the entry, not compressed. `vicerpf cat --loose <entry>` writes
 one from the game's files, and `vicerpf mod pack --loose` writes the changed ones of a mod (a model from its `.glb`, an
 archetype file from its `.xml`). The loader checks the header at start and leaves out a file whose header doesn't

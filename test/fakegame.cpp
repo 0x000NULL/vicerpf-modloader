@@ -123,7 +123,7 @@ __attribute__((section(".text"), used)) const code::Block g_code = code::kBlock;
 #endif
 
 // Streaming: the archive's files (collection 1) and the raw streamer's (collection 0, the loose files the loader gives
-// it). A file's type is its extension's (zdr 5, ztd 6, zld 7), its hash the joaat of its name without the extension.
+// it). A file's type is its extension's (zdr and zmt 5, ztd 6, zld 7), its hash the joaat of its name without the extension.
 // prop_ver and prop_res are resources of version 0x1F, the one the models' store reads; the rest are plain files. Type 7
 // has no store until the second registerArchive, and the archive has prop_twice only from then on. A name the store has
 // already keeps its first index, and the second handle is dropped (= in the list). An index is the type's first one plus the
@@ -180,7 +180,7 @@ extern "C" uint64_t collHash64(FakeCollection* c, uint32_t handle) {  // FNV-1a 
 extern "C" uint32_t collType(FakeCollection* c, uint32_t handle) {
     std::string f = fileOf(c, handle);
     const std::string ext = f.size() > 4 ? f.substr(f.size() - 4) : "";
-    return ext == ".zdr" ? 5 : ext == ".ztd" ? 6 : ext == ".zld" ? 7 : 0xFF;
+    return ext == ".zdr" || ext == ".zmt" ? 5 : ext == ".ztd" ? 6 : ext == ".zld" ? 7 : 0xFF;
 }
 // The version of a resource, the low 4 bits of its two size words, or -1 for a plain file (no RSC8, or version byte 0)
 static int versionOf(FakeCollection* c, uint32_t handle) {
