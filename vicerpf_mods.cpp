@@ -914,6 +914,8 @@ void hookDevices(uint8_t* base) {
 const uint16_t kRegister[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49,
                               0x89, 0xCE, 0x48, 0x8B, 0x0D, X, X, X, X, 0x89, 0xD6, 0xE8, X, X, X, X, 0x48, 0x89, 0xC7, 0x48, 0x8B,
                               0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00};
+// what comes right after kRegister: the store of the file's type, by a call
+const uint16_t kStoreOf[] = {0x89, 0xC1, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74};
 // the one-file registration: GetDevice(path), then the raw streamer (mov rbx, [raw streamer]) for a disk path
 const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2,
                                  0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
@@ -925,6 +927,8 @@ const uint16_t kStartupSets[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x4C, 0x24,
 // a collection's virtual functions (fiCollection), by vtable offset
 constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kIsResource = 0x308 / 8,
               kCollectionId = 0x3D0 / 8;
+// a store's virtual functions, as RegisterStreamingFile calls them: the slot of a key, and whether its keys have 64 bits
+constexpr int kStoreFind = 0x10 / 8, kStoreWide = 0xC8 / 8;
 // the streaming index of a file the game did not register: its version is not the one the type's store reads (the low
 // 4 bits of its two size words), or there is no store for its type
 constexpr uint32_t kRefused = 0x0FFFFFFF;
@@ -937,6 +941,7 @@ struct StreamFile {
     uint32_t index = 0;   // the streaming index the game gave it when it last registered it
     bool resource = false;  // the game reads it as a resource (RSC8), not as a plain file
     bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one) and not refused
+    bool kept = false;      // the log has said that it kept its index
 };
 // When the game last registered a file of each type (GetTickCount64): a loose file with no file of its name in the
 // game is added once its type has had none for kQuietMs, so a game file that comes later in the same burst is
@@ -948,9 +953,12 @@ std::vector<StreamFile> g_stream;
 using RegisterFn = uint32_t* (*)(uint32_t*, uint32_t);
 using CollectionFn = void* (*)(void*, uint32_t);
 using StartupFn = uint64_t (*)();
+using StoreFn = void* (*)(uint32_t);
 RegisterFn g_register = nullptr;
 StartupFn g_startupSets = nullptr;
 CollectionFn g_collection = nullptr;
+StoreFn g_storeOf = nullptr;
+std::atomic<bool> g_inStartup{false};  // the start-up packs' function is running
 void** g_registry = nullptr;
 void** g_rawGlobal = nullptr;
 uint32_t g_rawId = 0;
@@ -1039,6 +1047,20 @@ void streamPrepare() {
     }
 }
 
+// Whether the game still has the loose file: it drops the start-up packs' files when a save is loaded, and an index from
+// before is no good then. The game's own question, before it registers a file. No when g_storeOf wasn't found, so the
+// game is asked again then, as 0.2.5 did.
+bool stillRegistered(const StreamFile& f) {
+    if (!f.index || f.index == kRefused || !g_storeOf) return false;
+    void* store = g_storeOf(f.type);
+    if (!store) return false;
+    const bool wide = vcall<bool>(store, kStoreWide);
+    struct { uint32_t kind; uint64_t key; } key{wide ? 4u : 3u, wide ? f.hash64 : f.hash};
+    uint32_t slot = 0xFFFFFFFF;
+    vcall<void*>(store, kStoreFind, &slot, &key);
+    return (slot & 0x3FFFFF) != 0x3FFFFF;
+}
+
 // Registers each loose file with no game file of its name whose type has had none for `quiet` ms. A type the game has
 // registered nothing of may have no store yet, so its files wait. The caller holds g_streamLock.
 void addNew(ULONGLONG quiet) {
@@ -1062,8 +1084,12 @@ void addNew(ULONGLONG quiet) {
 
 // The lock only after the game's function: that one runs hkRegister thousands of times, and each takes it.
 uint64_t hkStartupSets() {
+    g_inStartup = true;
     const uint64_t r = g_startupSets();
+    g_inStartup = false;
     std::lock_guard<std::mutex> lock(g_streamLock);
+    for (auto& f : g_stream)
+        if (f.added && !f.stock && g_storeOf && !stillRegistered(f)) f.added = false;  // dropped with the last session
     addNew(0);
     return r;
 }
@@ -1088,8 +1114,10 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                     if (!f.ready || f.type != type || !((hash && f.hash == hash) || (hash64 && f.hash64 == hash64))) continue;
                     // The game keeps the first index of a name it has and drops the second handle, but it stops (int3) if that
                     // file is loaded just then. So it isn't asked again: a second session load and a later pack come here.
-                    if ((f.stock || f.added) && f.index && f.index != kRefused) {
+                    if ((f.stock || f.added) && stillRegistered(f)) {
                         if (!f.stock) logf(L"stream %s: the game has a file of this name too, registered after this one was added", f.file.c_str());
+                        else if (!f.kept) logf(L"stream %s: the game brought its file of this name again; this one keeps streaming index %08X", f.file.c_str(), f.index);
+                        f.kept = f.kept || f.stock;
                         f.stock = again = true;
                         *out = f.index;
                         break;
@@ -1119,6 +1147,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     if (type != 0xFF) {
         std::lock_guard<std::mutex> lock(g_streamLock);
         if (swapped && !refused) {
+            if (before && swapped->index != *out) logf(L"stream %s: registered again (streaming index %08X)", swapped->file.c_str(), *out);
             swapped->index = *out;
             if (!before) logf(L"stream %s: replaces the game's (archive handle %08X)", swapped->file.c_str(), original);
         } else if (swapped) {
@@ -1129,7 +1158,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
             }
         }
         if (*out == kRefused) return out;  // no store for this type yet: nothing of it can be added
-        addNew(kQuietMs);
+        if (!g_inStartup) addNew(kQuietMs);  // hkStartupSets adds when all of its packs are in
         g_lastOfType[type] = GetTickCount64();
     }
     return out;
@@ -1183,6 +1212,11 @@ void hookStreams(uint8_t* base) {
     g_registry = reinterpret_cast<void**>(ripTarget(base + reg[0] + 19, 7));
     g_collection = reinterpret_cast<CollectionFn>(ripTarget(base + reg[0] + 28, 5));
     g_rawGlobal = reinterpret_cast<void**>(ripTarget(base + one[0] + 47, 7));
+    const uint8_t* after = base + reg[0] + sizeof kRegister / 2;
+    bool same = true;
+    for (size_t i = 0; i < sizeof kStoreOf / 2; i++) same = same && (kStoreOf[i] == X || after[i] == kStoreOf[i]);
+    if (same) g_storeOf = reinterpret_cast<StoreFn>(ripTarget(const_cast<uint8_t*>(after) + 2, 5));
+    else logf(L"stream: the stores' lookup was not found: the game is asked again for a loose file it has");
     hook(base + reg[0], reinterpret_cast<void*>(&hkRegister), &g_register, L"RegisterStreamingFile");
     auto sets = findMasked(base, kStartupSets, sizeof kStartupSets / 2);
     if (sets.size() == 1) hook(base + sets[0], reinterpret_cast<void*>(&hkStartupSets), &g_startupSets, L"the start-up packs' function");

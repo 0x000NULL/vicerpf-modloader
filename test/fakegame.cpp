@@ -49,13 +49,13 @@ extern "C" __declspec(dllexport) const unsigned char* sigSwitch() { return g_sig
 //   jump to getDeviceImpl, so the loader's hook can call it for paths that are not loose
 // - a constructor that stores fiDeviceRelative's vtable, and the vtable (filled by DllMain)
 // - GetDebugName (lea rax,[rcx+0x10]; ret) for slot 62, FixName's first bytes, and a slot 45 that calls FixName
-// - RegisterStreamingFile's first 50 bytes, runnable (they ask GETCOLL for the file's collection and the collection for
-//   its type, as the game's do), then a jump to registerImpl; its registry; the one-file registration's first bytes,
-//   with the raw streamer's global (RAWPTR, filled by DllMain), never run
+// - RegisterStreamingFile's first 62 bytes, runnable (they ask GETCOLL for the file's collection, the collection for its
+//   type and GETSTORE for the type's store, as the game's do), then a jump to registerImpl; its registry; the one-file
+//   registration's first bytes, with the raw streamer's global (RAWPTR, filled by DllMain), never run
 // - session_startup_change_sets' first 27 bytes, runnable, then a jump to startupImpl
 namespace code {
 constexpr int GD = 0, STUB = 80, LOCAL = 88, CTOR = 112, NAME62 = 160, FIX = 168, ATTR45 = 216, VT = 232, REG = VT + 81 * 8,
-              GETCOLL = REG + 88, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, START = RAWPTR + 8, SIZE = START + 56;
+              GETCOLL = REG + 104, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, START = RAWPTR + 8, GETSTORE = START + 56, SIZE = GETSTORE + 16;
 struct Block { unsigned char b[SIZE]; };
 constexpr void put(Block& c, int at, std::initializer_list<int> bytes) {
     for (int v : bytes) c.b[at++] = static_cast<unsigned char>(v);
@@ -90,10 +90,13 @@ constexpr Block build() {
     put(c, REG, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49, 0x89, 0xCE,
                  0x48, 0x8B, 0x0D, 0, 0, 0, 0, 0x89, 0xD6, 0xE8, 0, 0, 0, 0,
                  0x48, 0x89, 0xC7, 0x48, 0x8B, 0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00,
+                 0x89, 0xC1, 0xE8, 0, 0, 0, 0, 0x48, 0x85, 0xC0, 0x74, 0x00,                    // the type's store
                  0x4C, 0x89, 0xF1, 0x89, 0xF2, 0x48, 0x83, 0xC4, 0x48, 0x5B, 0x5D, 0x5F, 0x5E,  // out, handle back; stack back
-                 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: registerImpl, at REG + 77
+                 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: registerImpl, at REG + 89
     rel(c, REG + 22, REGISTRY);
     rel(c, REG + 29, GETCOLL);
+    rel(c, REG + 53, GETSTORE);
+    put(c, GETSTORE, {0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: getStoreImpl, at GETSTORE + 6
     put(c, GETCOLL, {0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: getCollectionImpl, at GETCOLL + 6
     put(c, ONE, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2, 0x01, 0xE8, 0, 0, 0,
                  0, 0x48, 0x85, 0xC0, 0x74, 0x64, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89, 0xD9, 0xFF, 0x90, 0xD0, 0x01, 0x00,
@@ -190,6 +193,30 @@ static int versionOf(FakeCollection* c, uint32_t handle) {
 extern "C" bool collIsResource(FakeCollection* c, uint32_t handle) { return versionOf(c, handle) >= 0; }
 extern "C" uint32_t collId(FakeCollection* c) { return c->id; }
 extern "C" void* getCollectionImpl(void*, uint32_t handle) { return handle >> 16 ? &g_archive : &g_raw; }
+// The stores: none for type 7 before the second registerArchive. The models' has 64-bit keys, the others 32-bit ones.
+struct FakeStore {
+    void* const* vtable;
+    uint32_t type;
+};
+struct StoreKey {
+    uint32_t kind;
+    uint64_t key;
+};
+static void* g_storeVt[32];
+static FakeStore g_stores[] = {{g_storeVt, 5}, {g_storeVt, 6}, {g_storeVt, 7}};
+extern "C" void* getStoreImpl(uint32_t type) { return type < 5 || type > 7 || (type == 7 && g_passes < 2) ? nullptr : &g_stores[type - 5]; }
+extern "C" bool storeWide(FakeStore* s) { return s->type == 5; }
+static std::map<std::pair<uint32_t, uint64_t>, uint32_t> g_keys;  // type and key: the index
+extern "C" uint32_t* storeFind(FakeStore* s, uint32_t* out, const StoreKey* k) {
+    auto at = k->kind == (s->type == 5 ? 4u : 3u) ? g_keys.find({s->type, k->key}) : g_keys.end();
+    *out = at == g_keys.end() ? 0xFFFFFFFF : at->second;
+    return out;
+}
+// The clean-up at the start of a session load, if it drops every file: they get new indexes afterwards.
+extern "C" __declspec(dllexport) void dropFiles() {
+    g_store.clear();
+    g_keys.clear();
+}
 extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
     auto c = static_cast<FakeCollection*>(getCollectionImpl(nullptr, handle));
     // no store for the type, or another version than the store's: 0x0FFFFFFF and nothing registered (marked ! here)
@@ -199,23 +226,34 @@ extern "C" uint32_t* registerImpl(uint32_t* out, uint32_t handle) {
     uint32_t& index = refused ? none : g_store[std::to_string(collType(c, handle)) + stemOf(fileOf(c, handle))];
     g_registered += (c == &g_raw ? "raw" : "arc") + std::string(refused ? "!" : index ? "=" : ":") + stemOf(fileOf(c, handle)) + " ";
     if (!refused && !index) index = ++g_registerCount;
+    const uint32_t type = collType(c, handle);
+    if (!refused) g_keys[{type, type == 5 ? collHash64(c, handle) : collHash32(c, handle)}] = index;
     *out = refused ? 0x0FFFFFFF : index;
     // The game's RegisterStreamingFile returns nothing: rax is what its last call left, 0xFFFFFFFF after a loose
     // (raw streamer) file under VODKA (vicerpf-modloader issue #2). The index is only in *out.
     return c == &g_raw ? reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(0xFFFFFFFF)) : nullptr;
 }
+static bool g_slowPacks;  // the start-up packs come with a pause between them
 // The archive's files registered, as the game does when it mounts one; what got registered, in order.
 extern "C" __declspec(dllexport) const char* registerArchive() {
     g_registered.clear();
     g_passes++;
     auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
     uint32_t out = 0;
-    for (uint32_t i = 0; i < kArchiveCount - (g_passes < 2); i++) reg(&out, (1u << 16) | i);
+    for (uint32_t i = 0; i < kArchiveCount - (g_passes < 2); i++) {
+        if (g_slowPacks && i == 1) Sleep(2200);
+        reg(&out, (1u << 16) | i);
+    }
     return g_registered.c_str();
 }
 
-// The start-up packs' function: the archive's files registered inside it, and what the loader adds once it is back.
-extern "C" void startupImpl() { registerArchive(); }
+// The start-up packs' function: the archive's files registered inside it, and what the loader adds once it is back. The
+// first time there is a pause of more than 2 s between two of them, as on a slow disk.
+extern "C" void startupImpl() {
+    g_slowPacks = !g_passes;
+    registerArchive();
+    g_slowPacks = false;
+}
 extern "C" __declspec(dllexport) const char* startupSets() {
     reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::START))();
     return g_registered.c_str();
@@ -258,7 +296,11 @@ static void fill() {
     vt[45] = b + code::ATTR45;
     vt[62] = b + code::NAME62;
     void* regImpl = reinterpret_cast<void*>(&registerImpl);
-    memcpy(b + code::REG + 77, &regImpl, 8);
+    memcpy(b + code::REG + 89, &regImpl, 8);
+    void* storeImpl = reinterpret_cast<void*>(&getStoreImpl);
+    memcpy(b + code::GETSTORE + 6, &storeImpl, 8);
+    g_storeVt[0x10 / 8] = reinterpret_cast<void*>(&storeFind);
+    g_storeVt[0xC8 / 8] = reinterpret_cast<void*>(&storeWide);
     void* collImpl = reinterpret_cast<void*>(&getCollectionImpl);
     memcpy(b + code::GETCOLL + 6, &collImpl, 8);
     void* startImpl = reinterpret_cast<void*>(&startupImpl);

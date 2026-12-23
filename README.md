@@ -118,8 +118,8 @@ A file the game can't use is left out, and the game keeps its own. The log says 
 - the file is empty
 - the game's file is a resource and the loose one is a plain file, or the other way around. An entry saved without
   `--loose` looks like that. So does a copy that lost its start. A new name isn't checked for this, because there is no
-  file of the game to compare it with. A name the game has only in a pack it opens later counts as new here, so check
-  those files yourself
+  file of the game to compare it with. A name the game has only in a pack it opens after the start-up packs counts as new
+  here, so check those files yourself
 - the game refused it, because it was made for another version of the game. A new name is `not added` then
 
 How: the game registers each streamed file of an archive with `RegisterStreamingFile(out, handle)`. The loader puts
@@ -127,14 +127,15 @@ every loose file into the game's raw streamer first, the way the game's own one-
 says each file's type, its 32-bit hash and the 64-bit key of its name. When an archive registers a file of the same
 type and hash or key, it gets the loose file's handle instead. Archives give their models no 32-bit hash, so models
 match by the key. A loose file that no archive has is registered when the game has registered all its start-up packs, so
-a game file of its name in those packs is replaced, never doubled. In a pack the game opens later, its file of that name
+a game file of its name in those packs is replaced. Only a pause of 2 seconds between two files before that can still
+add one early. The loose file is used then too. In a pack the game opens later, its file of that name
 is left out and the loose one stays. The game reads the cars after that, and it drops a car whose model
 isn't registered yet. A type the start-up packs have no file of waits until the game has registered one, and then none for
 2 seconds. The functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the
 log says so. Without the start-up packs' function they still work by the 2 second rule, but a new car's model comes too
 late. A loose file is registered once: when the game brings a file of its name again, in a later pack or when a save is
-loaded a second time, it gets the index it had. New car models and a second load haven't been tried in the game yet, only
-in the test harness.
+loaded a second time, it gets the index it had. If the game dropped it before that load, it is registered again. New car
+models and a second load haven't been tried in the game yet, only in the test harness.
 These are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,

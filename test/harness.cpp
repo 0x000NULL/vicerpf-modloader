@@ -435,8 +435,8 @@ int wmain(int argc, wchar_t** argv) {
     auto listFiles = reinterpret_cast<StreamFiles>(GetProcAddress(GetModuleHandleW(L"vicerpf_mods.dll"), "vicerpf_stream_files"));
     bool listOk = listFiles != nullptr;
     std::string listed;
+    StreamFile got[5];
     if (listOk) {
-        StreamFile got[5];
         memset(got, 0xAB, sizeof got);
         const uint32_t count = listFiles(nullptr, 0), one = listFiles(got, 1), all = listFiles(got, 5);
         listOk = count == (stream ? 4u : 0u) && one == count && all == count && static_cast<unsigned char>(got[4].name[0]) == 0xAB;
@@ -448,6 +448,22 @@ int wmain(int argc, wchar_t** argv) {
         }
         for (uint32_t i = 0; listOk && i < all; i++)
             for (uint32_t j = 0; j < i; j++) listOk = listOk && got[i].index != got[j].index;
+    }
+    // a session load that drops every file: each loose one goes in again, with a new index. prop_new, which no archive has,
+    // only comes back through the start-up packs' function
+    if (stream) {
+        reinterpret_cast<void (*)()>(GetProcAddress(game, "dropFiles"))();
+        const std::string third = startup ? startupSets() : registerArchive();
+        const std::string want = std::string("raw:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d raw:prop_twice ") + (startup ? "raw:prop_new " : "");
+        StreamFile now[5];
+        const uint32_t count = listFiles ? listFiles(now, 5) : 0;
+        bool fresh = listOk && count == 4;
+        for (uint32_t i = 0; fresh && i < count; i++)  // the stand-in never gives an index twice
+            fresh = !strcmp(now[i].name, got[i].name) && ((now[i].index > got[i].index) == (startup || strcmp(now[i].name, "prop_new") != 0));
+        if (third != want || !fresh) {
+            printf("after a session load that drops the files: %s(%s wanted), indexes %s\n", third.c_str(), want.c_str(), fresh ? "new" : "OLD");
+            listOk = false;
+        }
     }
     const bool firstOk = !stream || firstPass == std::string("raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ") +
                                                      (startup ? "raw:prop_twice raw!prop_wrong raw:prop_new " : "");
@@ -527,7 +543,7 @@ int wmain(int argc, wchar_t** argv) {
               logLines(log, "pack.rpf: an archive the game mounts through a changeset") == (looseArchive ? 1 : 0);
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
-                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == 1 &&
+                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 2 : 1) &&
                            logLines(log, "prop_twice.zdr: added") == 1 && logLines(log, "prop_twice.zdr: the game has a file of this name too") == 1 &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1 &&
