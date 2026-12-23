@@ -127,15 +127,17 @@ every loose file into the game's raw streamer first, the way the game's own one-
 says each file's type, its 32-bit hash and the 64-bit key of its name. When an archive registers a file of the same
 type and hash or key, it gets the loose file's handle instead. Archives give their models no 32-bit hash, so models
 match by the key. A loose file that no archive has is registered when the game has registered all its start-up packs, so
-a game file of its name in those packs is replaced. Only a pause of 2 seconds between two files before that can still
-add one early. The loose file is used then too. In a pack the game opens later, its file of that name
+a game file of its name in those packs is replaced. Before the start-up packs, a new file can still go in by the
+2 second rule below. The loose file is used then too. In a pack the game opens later, its file of that name
 is left out and the loose one stays. The game reads the cars after that, and it drops a car whose model
 isn't registered yet. A type the start-up packs have no file of waits until the game has registered one, and then none for
 2 seconds. The functions and the raw streamer are found by pattern. If one isn't found, streamed files stay off and the
 log says so. Without the start-up packs' function they still work by the 2 second rule, but a new car's model comes too
 late. A loose file is registered once: when the game brings a file of its name again, in a later pack or when a save is
-loaded a second time, it gets the index it had. If the game dropped it before that load, it is registered again. New car
-models and a second load haven't been tried in the game yet, only in the test harness.
+loaded a second time, it gets the index it had. The game may drop the file before that load. Then a loose file that was
+added as new goes in again when the start-up packs are in, and one that replaced a game file goes in again when the game
+brings that file. For this the start-up packs' function and the lookup of the game's file lists have to be found, and the
+log says so if one wasn't. New car models and a second load haven't been tried in the game yet, only in the test harness.
 These are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
@@ -161,8 +163,9 @@ uint32_t vicerpf_stream_files(struct vicerpf_stream_file* out, uint32_t max);
 
 It fills up to `max` records into `out` and returns how many files there are, so `max` 0 counts them. It can be
 called from any thread at any time. It lists only files the game has registered, so it gives 0 before that. A file
-refused at start, or one still waiting to be added, isn't listed. Check the size is 280 before you read records, and
-refuse a loader with another layout.
+refused at start, or one still waiting to be added, isn't listed. When the game drops files at a save load, their old
+indexes are listed until its start-up packs are in again, so read the list after the load, not during it. Check the size
+is 280 before you read records, and refuse a loader with another layout.
 
 ## The log
 
@@ -304,9 +307,11 @@ DLL named `victory-image-test.dll`. What it checks:
   (a line with another size) patched again
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
   type, key and index, and keep to `max`. An empty file, a plain file over a resource and a resource of another
-  version have to be left out, with the game's own registered
+  version have to be left out, with the game's own registered. Then the stand-in drops every file twice, as a save load
+  may: each loose file has to come back with a new index, also when something else took its name first
 - with `HARNESS_LOOSE=startup`, the same files come in through the stand-in's start-up packs' function, and the new
-  one has to be registered when it returns
+  one has to be registered when it returns. After a drop, a file added as new has to come back even if the archive that
+  also had one of its name doesn't
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from

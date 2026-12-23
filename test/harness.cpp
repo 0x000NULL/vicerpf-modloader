@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 
 static const std::wstring sep(1, static_cast<wchar_t>(0x5C));
@@ -144,6 +145,8 @@ static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
     bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, "RegisterStreamingFile at ") == 1 &&
                   logLines(log, "the start-up packs' function at ") == 1 && logLines(log, ": MH_OK") >= 4;
     bool streams = logLines(log, "stream: RegisterStreamingFile 1 found, the one-file registration 1 found") == 1;
+    bool store = logLines(log, "the stores' lookup was not found") == 0 && logLines(log, "the resource check was not found") == 0;
+    streams = streams && store;
     bool ok = found && vtable && hooked && streams;
     printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, the streaming functions %s, "
            "GetDevice, RegisterStreamingFile and the start-up packs' function %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
@@ -449,20 +452,50 @@ int wmain(int argc, wchar_t** argv) {
         for (uint32_t i = 0; listOk && i < all; i++)
             for (uint32_t j = 0; j < i; j++) listOk = listOk && got[i].index != got[j].index;
     }
-    // a session load that drops every file: each loose one goes in again, with a new index. prop_new, which no archive has,
-    // only comes back through the start-up packs' function
+    // Session loads that drop every file, each step with what has to be registered and which files the list has to hold with a
+    // new index. Without the start-up packs' function the loader isn't told of a drop, so the list keeps the old index of a
+    // file that doesn't come back.
+    // 1: each loose file goes in again. Something else took prop_a's name first, so the game's answer for it counts, not the
+    //    index from before. prop_new, which no archive has, only comes back through the start-up packs' function.
+    // 2: the archive has no prop_a and no prop_twice this time. prop_twice was added as new once, so it is put back.
+    //    prop_a only ever replaced the game's file: it waits, and isn't listed.
+    // 3: no drop, and the archive has both again: prop_a goes in, prop_twice keeps its index.
     if (stream) {
-        reinterpret_cast<void (*)()>(GetProcAddress(game, "dropFiles"))();
-        const std::string third = startup ? startupSets() : registerArchive();
-        const std::string want = std::string("raw:prop_a arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d raw:prop_twice ") + (startup ? "raw:prop_new " : "");
-        StreamFile now[5];
-        const uint32_t count = listFiles ? listFiles(now, 5) : 0;
-        bool fresh = listOk && count == 4;
-        for (uint32_t i = 0; fresh && i < count; i++)  // the stand-in never gives an index twice
-            fresh = !strcmp(now[i].name, got[i].name) && ((now[i].index > got[i].index) == (startup || strcmp(now[i].name, "prop_new") != 0));
-        if (third != want || !fresh) {
-            printf("after a session load that drops the files: %s(%s wanted), indexes %s\n", third.c_str(), want.c_str(), fresh ? "new" : "OLD");
-            listOk = false;
+        auto dropFiles = reinterpret_cast<void (*)(bool)>(GetProcAddress(game, "dropFiles"));
+        auto allFiles = reinterpret_cast<void (*)()>(GetProcAddress(game, "allFiles"));
+        auto takePropA = reinterpret_cast<void (*)()>(GetProcAddress(game, "takePropA"));
+        const std::string rest = "arc:prop_b arc:tex_c arc:prop_ver arc:prop_res raw:late_d ", kept = "arc=prop_b arc=tex_c arc=prop_ver arc=prop_res ";
+        // the files with a new index, then those with the one they had
+        struct { std::string registered, fresh, same; } const steps[] = {
+            {"raw=prop_a " + rest + "raw:prop_twice " + (startup ? "raw:prop_new " : ""), startup ? "prop_a:1 late_d:1 prop_twice:3 prop_new:2 " : "prop_a:1 late_d:1 prop_twice:3 ", startup ? "" : "prop_new:2 "},
+            {rest + (startup ? "raw:prop_twice raw:prop_new " : ""), startup ? "late_d:1 prop_twice:2 prop_new:2 " : "late_d:1 ", startup ? "" : "prop_a:1 prop_twice:3 prop_new:2 "},
+            {"raw:prop_a " + kept + (startup ? "" : "raw:prop_twice "), startup ? "prop_a:1 " : "prop_a:1 prop_twice:3 ", startup ? "late_d:1 prop_twice:3 prop_new:2 " : "late_d:1 prop_new:2 "}};
+        std::map<std::string, uint32_t> last;
+        for (uint32_t i = 0; listOk && i < 4; i++) last[got[i].name] = got[i].index;
+        for (int step = 0; step < 3 && listOk; step++) {
+            if (step == 2) allFiles();
+            else dropFiles(step == 1);
+            if (step == 0) takePropA();
+            const std::string all = startup ? startupSets() : registerArchive();
+            StreamFile now[5];
+            const uint32_t count = listFiles(now, 5);
+            std::string wrongFiles;
+            size_t want = 0;
+            for (const std::string* names : {&steps[step].fresh, &steps[step].same})
+                for (size_t at = 0, end; (end = names->find(' ', at)) != std::string::npos; at = end + 1) {
+                    const std::string file = names->substr(at, end - at), name = file.substr(0, file.size() - 2);
+                    want++;
+                    bool there = false;
+                    for (uint32_t i = 0; i < count && i < 5; i++)  // the stand-in never gives an index twice
+                        there = there || (now[i].name + (":" + std::to_string(now[i].flags)) == file &&
+                                          (now[i].index != last[name]) == (names == &steps[step].fresh) && now[i].index != 0x0FFFFFFF);
+                    if (!there) wrongFiles += file + " ";
+                }
+            for (uint32_t i = 0; i < count && i < 5; i++) last[now[i].name] = now[i].index;
+            if (all != steps[step].registered || !wrongFiles.empty() || count != want) {
+                printf("session load %d: %s(%s wanted), %u files listed (%zu wanted), wrong: %s\n", step + 1, all.c_str(), steps[step].registered.c_str(), count, want, wrongFiles.c_str());
+                listOk = false;
+            }
         }
     }
     const bool firstOk = !stream || firstPass == std::string("raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ") +
@@ -543,8 +576,9 @@ int wmain(int argc, wchar_t** argv) {
               logLines(log, "pack.rpf: an archive the game mounts through a changeset") == (looseArchive ? 1 : 0);
     looseOk = looseOk && registered == wantRegistered && firstOk &&
               (!stream || (logLines(log, "prop_long.zdr: not used: path too long") == 1 &&
-                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 2 : 1) &&
-                           logLines(log, "prop_twice.zdr: added") == 1 && logLines(log, "prop_twice.zdr: the game has a file of this name too") == 1 &&
+                           logLines(log, "replaces the game's (archive handle 00010000)") == 1 && logLines(log, "prop_new.zdr: added") == (startup ? 3 : 1) &&
+                           logLines(log, "prop_twice.zdr: added") == (startup ? 2 : 1) &&
+                           logLines(log, "prop_twice.zdr: the game has a file of this name too") == (startup ? 2 : 1) &&
                            logLines(log, "an earlier mod has a file of that name") == 1 &&
                            logLines(log, "prop_bad.zdr: not used: its RSC8 header says") == 1 &&
                            logLines(log, "prop_empty.zdr: not used: it is empty") == 1 &&

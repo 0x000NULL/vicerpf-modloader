@@ -914,8 +914,12 @@ void hookDevices(uint8_t* base) {
 const uint16_t kRegister[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49,
                               0x89, 0xCE, 0x48, 0x8B, 0x0D, X, X, X, X, 0x89, 0xD6, 0xE8, X, X, X, X, 0x48, 0x89, 0xC7, 0x48, 0x8B,
                               0x00, 0x89, 0xF2, 0x48, 0x89, 0xF9, 0xFF, 0x90, 0xC0, 0x02, 0x00, 0x00};
-// what comes right after kRegister: the store of the file's type, by a call
+// what comes right after kRegister: the store of the file's type, by a call. Then, by their distance from the function's
+// start, its calls of the virtual functions the loader calls too: a title that has other bytes there isn't asked them
 const uint16_t kStoreOf[] = {0x89, 0xC1, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74};
+constexpr size_t kIsResourceAt = 0x49, kStoreWideAt = 0xBE, kStoreFindAt = 0xED;
+const uint8_t kIsResourceCall[] = {0xFF, 0x90, 0x08, 0x03, 0x00, 0x00}, kStoreWideCall[] = {0xFF, 0x90, 0xC8, 0x00, 0x00, 0x00},
+              kStoreFindCall[] = {0xFF, 0x50, 0x10};
 // the one-file registration: GetDevice(path), then the raw streamer (mov rbx, [raw streamer]) for a disk path
 const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2,
                                  0x01, 0xE8, X, X, X, X, 0x48, 0x85, 0xC0, 0x74, X, 0x48, 0x89, 0xC3, 0x48, 0x8B, 0x00, 0x48, 0x89,
@@ -932,13 +936,15 @@ constexpr int kStoreFind = 0x10 / 8, kStoreWide = 0xC8 / 8;
 // the streaming index of a file the game did not register: its version is not the one the type's store reads (the low
 // 4 bits of its two size words), or there is no store for its type
 constexpr uint32_t kRefused = 0x0FFFFFFF;
+constexpr uint32_t kNoSlot = 0x3FFFFF;  // a store's answer for a name it doesn't have (the low 22 bits)
 
 struct StreamFile {
     std::wstring file;
     std::string path8;
     uint32_t handle = 0, type = 0xFF, hash = 0;
     uint64_t hash64 = 0;  // the 64-bit key of its name: what archives give models (their 32-bit hash is 0 there)
-    uint32_t index = 0;   // the streaming index the game gave it when it last registered it
+    uint32_t index = kRefused;  // the streaming index the game gave it when it last registered it, kRefused for none
+    uint32_t slot = kNoSlot;    // its place in the type's store then: the index is the type's first one plus this
     bool resource = false;  // the game reads it as a resource (RSC8), not as a plain file
     bool ready = false, stock = false, added = false;  // ready: in the raw streamer (handle 0 is a good one) and not refused
     bool kept = false;      // the log has said that it kept its index
@@ -958,6 +964,7 @@ RegisterFn g_register = nullptr;
 StartupFn g_startupSets = nullptr;
 CollectionFn g_collection = nullptr;
 StoreFn g_storeOf = nullptr;
+bool g_asksResource = false;  // the title has the "is this a resource" function where the loader calls it
 std::atomic<bool> g_inStartup{false};  // the start-up packs' function is running
 void** g_registry = nullptr;
 void** g_rawGlobal = nullptr;
@@ -1041,24 +1048,28 @@ void streamPrepare() {
         const uint32_t handle = g_rawId << 16 | entry, type = vcall<uint32_t>(raw, kFileType, handle), hash = vcall<uint32_t>(raw, kHash32, handle);
         const uint64_t hash64 = vcall<uint64_t>(raw, kHash64, handle);
         std::lock_guard<std::mutex> lock(g_streamLock);  // vicerpf_stream_files may read them from another thread
-        f.handle = handle, f.type = type, f.hash = hash, f.hash64 = hash64, f.resource = vcall<bool>(raw, kIsResource, handle);
+        f.handle = handle, f.type = type, f.hash = hash, f.hash64 = hash64, f.resource = g_asksResource && vcall<bool>(raw, kIsResource, handle);
         f.ready = true;
         logf(L"stream %s: type %u, hash %08X, key %016llX, handle %08X", f.file.c_str(), f.type, f.hash, f.hash64, f.handle);
     }
 }
 
-// Whether the game still has the loose file: it drops the start-up packs' files when a save is loaded, and an index from
-// before is no good then. The game's own question, before it registers a file. No when g_storeOf wasn't found, so the
-// game is asked again then, as 0.2.5 did.
-bool stillRegistered(const StreamFile& f) {
-    if (!f.index || f.index == kRefused || !g_storeOf) return false;
-    void* store = g_storeOf(f.type);
-    if (!store) return false;
+// The place the type's store has for the loose file's name, or kNoSlot. The game's own question, before it registers a file.
+uint32_t slotOf(const StreamFile& f) {
+    void* store = g_storeOf ? g_storeOf(f.type) : nullptr;
+    if (!store) return kNoSlot;
     const bool wide = vcall<bool>(store, kStoreWide);
     struct { uint32_t kind; uint64_t key; } key{wide ? 4u : 3u, wide ? f.hash64 : f.hash};
     uint32_t slot = 0xFFFFFFFF;
     vcall<void*>(store, kStoreFind, &slot, &key);
-    return (slot & 0x3FFFFF) != 0x3FFFFF;
+    return slot & kNoSlot;
+}
+
+// Whether the game still has the loose file where it put it. It may drop files when a save is loaded, and an index from
+// before is no good then, nor when something else took the name since. No when g_storeOf wasn't found, so the game is
+// asked again then, as 0.2.5 did.
+bool stillRegistered(const StreamFile& f) {
+    return f.index != kRefused && f.slot != kNoSlot && slotOf(f) == f.slot;
 }
 
 // Registers each loose file with no game file of its name whose type has had none for `quiet` ms. A type the game has
@@ -1069,7 +1080,7 @@ void addNew(ULONGLONG quiet) {
         if (!f.ready || f.added || f.stock) continue;
         auto last = g_lastOfType.find(f.type);
         if (last == g_lastOfType.end() || now - last->second < quiet) continue;
-        uint32_t index = 0;
+        uint32_t index = kRefused;
         g_register(&index, f.handle);
         if (index == kRefused) {
             f.ready = false;
@@ -1078,18 +1089,25 @@ void addNew(ULONGLONG quiet) {
         }
         f.added = true;
         f.index = index;
+        f.slot = slotOf(f);
         logf(L"stream %s: added (streaming index %08X)", f.file.c_str(), index);
     }
 }
 
 // The lock only after the game's function: that one runs hkRegister thousands of times, and each takes it.
+// A file the game dropped with the last session has no index until it is registered again. One that was added as new goes in
+// again here, also if the game had brought a file of its name later on. One that only ever replaced a game file waits for
+// that file, as in 0.2.5: its pack may come later, or not at all this session.
 uint64_t hkStartupSets() {
     g_inStartup = true;
     const uint64_t r = g_startupSets();
     g_inStartup = false;
     std::lock_guard<std::mutex> lock(g_streamLock);
-    for (auto& f : g_stream)
-        if (f.added && !f.stock && g_storeOf && !stillRegistered(f)) f.added = false;  // dropped with the last session
+    for (auto& f : g_stream) {
+        if (!g_storeOf || !(f.added || f.stock) || stillRegistered(f)) continue;
+        f.index = kRefused, f.slot = kNoSlot;
+        if (f.added) f.added = f.stock = f.kept = false;
+    }
     addNew(0);
     return r;
 }
@@ -1124,7 +1142,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
                     }
                     // a plain file in a resource's place (empty, cut or packed) skips the game's version check and is
                     // only found out when it loads
-                    if (vcall<bool>(coll, kIsResource, handle) != f.resource) {
+                    if (g_asksResource && vcall<bool>(coll, kIsResource, handle) != f.resource) {
                         logf(L"stream %s: not used: the game's file of that name is %s and this one is %s; the game's is kept", f.file.c_str(),
                              f.resource ? L"a plain file" : L"a resource (RSC8)", f.resource ? L"a resource (RSC8)" : L"not");
                         f.ready = false;
@@ -1149,6 +1167,7 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
         if (swapped && !refused) {
             if (before && swapped->index != *out) logf(L"stream %s: registered again (streaming index %08X)", swapped->file.c_str(), *out);
             swapped->index = *out;
+            swapped->slot = slotOf(*swapped);
             if (!before) logf(L"stream %s: replaces the game's (archive handle %08X)", swapped->file.c_str(), original);
         } else if (swapped) {
             swapped->stock = before;
@@ -1166,6 +1185,8 @@ uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
 
 // The loose streamed files the game registered, for plugins (ViceHook lists the clip dictionaries, type 67): the layout is
 // in the README, "For plugins". Fills up to `max` of them into `out` and returns how many there are; max 0 counts them.
+// One the game dropped isn't listed from the end of the start-up packs' function until it is registered again. Between the
+// drop and that point the index is still the old one: the loader isn't told when the game drops a file.
 struct vicerpf_stream_file {
     char name[256];  // the file name without folder or extension, UTF-8, 0-ended (cut at 255 bytes)
     uint32_t hash;   // the game's 32-bit hash of the name (0 for a model: the game keys those by `key`)
@@ -1180,7 +1201,7 @@ extern "C" __declspec(dllexport) uint32_t vicerpf_stream_files(vicerpf_stream_fi
     std::lock_guard<std::mutex> lock(g_streamLock);
     uint32_t n = 0;
     for (auto& f : g_stream) {
-        if (!f.ready || !(f.stock || f.added)) continue;
+        if (!f.ready || !(f.stock || f.added) || f.index == kRefused) continue;
         if (out && n < max) {
             vicerpf_stream_file& o = out[n];
             memset(&o, 0, sizeof o);
@@ -1215,6 +1236,10 @@ void hookStreams(uint8_t* base) {
     const uint8_t* after = base + reg[0] + sizeof kRegister / 2;
     bool same = true;
     for (size_t i = 0; i < sizeof kStoreOf / 2; i++) same = same && (kStoreOf[i] == X || after[i] == kStoreOf[i]);
+    const uint8_t* start = base + reg[0];
+    same = same && !memcmp(start + kStoreWideAt, kStoreWideCall, sizeof kStoreWideCall) && !memcmp(start + kStoreFindAt, kStoreFindCall, sizeof kStoreFindCall);
+    g_asksResource = !memcmp(start + kIsResourceAt, kIsResourceCall, sizeof kIsResourceCall);
+    if (!g_asksResource) logf(L"stream: the resource check was not found: a plain file in a resource's place isn't left out");
     if (same) g_storeOf = reinterpret_cast<StoreFn>(ripTarget(const_cast<uint8_t*>(after) + 2, 5));
     else logf(L"stream: the stores' lookup was not found: the game is asked again for a loose file it has");
     hook(base + reg[0], reinterpret_cast<void*>(&hkRegister), &g_register, L"RegisterStreamingFile");
