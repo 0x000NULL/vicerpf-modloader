@@ -21,13 +21,25 @@ checks run under larp only. ViceHook's
 
 ## Using it
 
-1. Lay out the files you want to change the same way the package has them, including nested archives:
+You need [vicerpf](https://github.com/0x000NULL/vicerpf/releases) and the launcher you play with. These steps use
+larp. For another one, put `victory`, `darner` or `vodka` after `--layer`.
+
+1. Put the loader into the launcher's mods folder: `vicerpf mod loader --layer larp`. It asks first, downloads the
+   release that vicerpf names and checks its SHA-256. The Changes panel of vicerpf's window has a button for it too.
+2. Install a mod: `vicerpf mod install D:\Games\GTA6 mymod.zip --layer larp`. `D:\Games\GTA6` is your game folder, the
+   one with `game_scarlett_master.exe` in it.
+3. Start the game like normal. `vicerpf_mods.log` in the mods folder says what the loader did.
+
+To go back, run `vicerpf mod uninstall D:\Games\GTA6 mymod --layer larp`, or take `vicerpf_mods.dll` out of the mods
+folder. The game's own files are never changed.
+
+To try your own files without making a mod first:
+
+1. Lay them out the same way the game has them, including nested archives:
    `mymod\common.rpf\data\version.txt`, `mymod\data.rpf\data\credits\credits.rpf\scroll_final\writing.zmt`.
-2. Run `vicerpf mod pack D:\Games\GTA6 mymod -o %LOCALAPPDATA%\victory\mods\rpf`. It rebuilds each
-   archive those files go into, once, with all of them.
-3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`. If the DLL is next to `vicerpf.exe`,
-   `vicerpf mod loader` does it for you. So does the "Copy the mod loader here" button in the Changes panel of the
-   window. The button shows while the loader is missing.
+2. Run `vicerpf mod pack D:\Games\GTA6 mymod -o %LOCALAPPDATA%\larp\mods\rpf`. It rebuilds each archive those files go
+   into, once, with all of them. Use `mod install` instead when you have mods installed there: `mod pack` starts from the
+   game's own archives, so the one it writes doesn't have their changes.
 
 ## Building and releases
 
@@ -216,9 +228,9 @@ of any other shape is hooked as before. This comes from VicePeds' patch to the l
 `THIRD_PARTY_NOTICES.md`); thanks to VicePeds for finding it.
 
 A mods folder on a real drive G: is meant to work under VODKA too. The harness checks it with a VODKA stand-in (a
-drive G: and VODKA's path rewrite). It has not been run in the game under VODKA yet. The title opens its own files as
-`G:\...`, and VODKA's `CreateFileW` turns every `G:\` path into one below the game folder, so a rebuilt file on drive G: wasn't found
-(error 3). A rebuilt file on drive G: is now opened with Windows' own `CreateFileW`, by the drive's volume path
+drive G: and VODKA's path rewrite). The loader has run in the game under VODKA, but not with the mods folder on a drive
+G:. The title opens its own files as `G:\...`, and VODKA's `CreateFileW` turns every `G:\` path into one below the
+game folder, so a rebuilt file on drive G: wasn't found (error 3). A rebuilt file on drive G: is now opened with Windows' own `CreateFileW`, by the drive's volume path
 (`\\?\Volume{...}\`) when it has one. Rebuilt files on other drives still go through the title's `CreateFileW`, as
 before. This also comes from VicePeds' patch.
 
@@ -234,7 +246,7 @@ Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags i
 sete dl; jmp <open>`, 0x1408EC200 in Xbox 1.0.2.1). If the check fails, the open fails. The game then stops in System
 Init on an assertion (`int3`). A rebuilt archive keeps the old signature, which doesn't match anymore. So the loader
 finds those bytes by pattern in the original executable. It changes `sete dl` to `xor dl,dl` in memory before the
-title starts. That means no archive's signature is checked while the loader is installed. Nothing on disk changes.
+title starts. After that no archive's signature is checked until the game closes. Nothing on disk changes.
 
 Since v0.2.0 it leaves the check on when it can. vicerpf writes an archive in place when every change keeps its
 entry's size: the table of contents doesn't change, so the signature still holds. It lists those archives in
