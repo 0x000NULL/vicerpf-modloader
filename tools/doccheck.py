@@ -115,9 +115,10 @@ def code_check(root):
     for n in re.findall(r"//\s*(\d+) bytes, x64", readme):
         if not m or m.group(1) != n:
             bad.append("README.md says the struct is %s bytes, the code asserts %s" % (n, m and m.group(1)))
-    for name in re.findall(r"__declspec\(dllexport\)[^;{(]*?(\w+)\(", text(root / "vicerpf_mods.cpp")):
-        if not re.search(r"\b%s\b" % name, readme):
-            bad.append("vicerpf_mods.cpp exports %s, which README.md doesn't name" % name)
+    plugins = re.search(r"(?ms)^#+ For plugins\b.*?(?=^## |\Z)", readme)
+    for name in re.findall(r"__declspec\(dllexport\)[^;{(]*?(\w+)\s*\(", text(root / "vicerpf_mods.cpp")):
+        if not re.search(r"\b%s\b" % name, plugins.group(0) if plugins else ""):
+            bad.append("vicerpf_mods.cpp exports %s, which README.md's For plugins part doesn't name" % name)
     return bad
 
 
@@ -131,11 +132,11 @@ def selftest():
         root = pathlib.Path(d)
         (root / "test").mkdir()
         (root / "vicerpf_mods.cpp").write_text('getenv("VICERPF_MODS_SIGNATURE"); static_assert(sizeof(vicerpf_stream_file) == 280, "x");'
-                                                 '__declspec(dllexport) uint32_t told(int a) {} __declspec(dllexport) uint32_t untold(int a) {}', encoding="utf-8")
+                                                 '__declspec(dllexport) uint32_t told(int a) {} __declspec(dllexport) uint32_t untold (int a) {}', encoding="utf-8")
         (root / "test/harness.cpp").write_text('L"HARNESS_LOOSE"', encoding="utf-8")
         (root / "README.md").write_text("# R\n\n## Two words\n\n[ok](#two-words) [bad](#nope) [gone](x.md) `test/harness.cpp` `test/none.cpp`\n"
-                                        "`VICERPF_MODS_SIGNATURE=on` `HARNESS_LOOSE=files` `HARNESS_MISSING=1`\nstruct s {  // 281 bytes, x64\n`told`\n"
-                                        "| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |\n", encoding="utf-8")
+                                        "`VICERPF_MODS_SIGNATURE=on` `HARNESS_LOOSE=files` `HARNESS_MISSING=1`\nstruct s {  // 281 bytes, x64\n`untold`\n"
+                                        "| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |\n\n## For plugins\n\n`told`\n", encoding="utf-8")
         got = "\n".join(check(root))
         for must in ("#nope", "x.md", "none.cpp", "HARNESS_MISSING", "281 bytes", "README.md:13", "exports untold"):
             assert must in got, (must, got)

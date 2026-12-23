@@ -21,25 +21,45 @@ checks run under larp only. ViceHook's
 
 ## Using it
 
-You need [vicerpf](https://github.com/0x000NULL/vicerpf/releases) and the launcher you play with. These steps use
-larp. For another one, put `victory`, `darner` or `vodka` after `--layer`.
+You need [vicerpf](https://github.com/0x000NULL/vicerpf/releases) and the launcher you play with. Unpack vicerpf's
+zip and open Command Prompt in that folder (type `cmd` in File Explorer's address bar). In PowerShell the
+`%LOCALAPPDATA%` below doesn't work.
+
+These steps use larp. For VIctory or darner, put `--layer victory` or `--layer darner` in place of `--layer larp`. For
+VODKA, put `--mods` and the `mods` folder next to `vodka.exe` there: `--mods D:\VODKA\mods`.
 
 1. Put the loader into the launcher's mods folder: `vicerpf mod loader --layer larp`. It asks first, downloads the
-   release that vicerpf names and checks its SHA-256. The Changes panel of vicerpf's window has a button for it too.
+   release that vicerpf names and checks its SHA-256.
 2. Install a mod: `vicerpf mod install D:\Games\GTA6 mymod.zip --layer larp`. `D:\Games\GTA6` is your game folder, the
    one with `game_scarlett_master.exe` in it.
 3. Start the game like normal. `vicerpf_mods.log` in the mods folder says what the loader did.
 
 To go back, run `vicerpf mod uninstall D:\Games\GTA6 mymod --layer larp`, or take `vicerpf_mods.dll` out of the mods
-folder. The game's own files are never changed.
+folder. The name can differ from the zip's: `vicerpf mod list --layer larp` shows it. The game's own files are never
+changed.
 
-To try your own files without making a mod first:
+You can also copy `vicerpf_mods.dll` from a
+[release](https://github.com/0x000NULL/vicerpf-modloader/releases) into the mods folder by hand:
+
+| Launcher | Mods folder |
+|---|---|
+| VIctory | `%LOCALAPPDATA%\victory\mods`, or `%VICTORY_HOME%\mods` if you set that |
+| larp | `%LOCALAPPDATA%\larp\mods` |
+| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set that |
+| VODKA | `mods` next to `vodka.exe` |
+
+To try your own files:
 
 1. Lay them out the same way the game has them, including nested archives:
    `mymod\common.rpf\data\version.txt`, `mymod\data.rpf\data\credits\credits.rpf\scroll_final\writing.zmt`.
-2. Run `vicerpf mod pack D:\Games\GTA6 mymod -o %LOCALAPPDATA%\larp\mods\rpf`. It rebuilds each archive those files go
-   into, once, with all of them. Use `mod install` instead when you have mods installed there: `mod pack` starts from the
-   game's own archives, so the one it writes doesn't have their changes.
+2. Run `vicerpf mod init mymod --name mymod --game D:\Games\GTA6`. It writes the mod's `vicerpf-mod.json`.
+3. Run `vicerpf mod install D:\Games\GTA6 mymod --layer larp`. Run it again after a change.
+
+`vicerpf mod pack D:\Games\GTA6 mymod -o "%LOCALAPPDATA%\larp\mods\rpf"` does it without a `vicerpf-mod.json`. It
+rebuilds each archive those files go into, once, with all of them. It starts from the game's own archives, so in the
+archives it writes, the changes of your installed mods are gone, but `mod list` still shows those mods.
+`vicerpf mod redeploy D:\Games\GTA6 --layer larp` brings them back. To undo a pack, delete the archives it wrote from
+`mods\rpf`. A later `mod install` or `mod uninstall` that touches the same archive replaces or deletes the packed one.
 
 ## Building and releases
 
