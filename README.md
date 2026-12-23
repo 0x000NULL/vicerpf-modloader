@@ -5,7 +5,8 @@ to the game install.
 
 Layers it has run under in the game (Xbox 1.0.2.1):
 
-- larp: last on 2026-12-21 (the loader of v0.2.5, a loose streamed model registered). Before that 2026-12-20 (the header
+- larp: last on 2026-12-23 (the loader of v0.2.6, new cars from loose files and a pack of their own, also after a save
+  was loaded). Before that 2026-12-21 (v0.2.5, a loose streamed model registered), 2026-12-20 (the header
   guard of v0.2.4, three rebuilt models read; the entry point left as it is) and 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
   models read, no failed reads).
 - VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
@@ -22,7 +23,7 @@ checks run under larp only. ViceHook's
 
 1. Lay out the files you want to change the same way the package has them, including nested archives:
    `mymod\common.rpf\data\version.txt`, `mymod\data.rpf\data\credits\credits.rpf\scroll_final\writing.zmt`.
-2. Run `vicerpf mod pack H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod -o %LOCALAPPDATA%\victory\mods\rpf`. It rebuilds each
+2. Run `vicerpf mod pack D:\Games\GTA6 mymod -o %LOCALAPPDATA%\victory\mods\rpf`. It rebuilds each
    archive those files go into, once, with all of them.
 3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`. If the DLL is next to `vicerpf.exe`,
    `vicerpf mod loader` does it for you. So does the "Copy the mod loader here" button in the Changes panel of the
@@ -34,8 +35,9 @@ This repo was split out of [vicerpf](https://github.com/0x000NULL/vicerpf) on 20
 0.3.0 to 0.3.4 shipped this loader next to `vicerpf.exe` in their Windows x64 zips.
 
 1. Build it: `cmake -S . -B build -A x64`, then `cmake --build build --config Release`.
-2. Check it without the game: `build\Release\harness.exe build\Release victory-image-test.dll` (also with
-   `larp-image-test.dll` and `darner-image-test.dll`). CI runs the same on every push.
+2. Check it without the game, from a Command Prompt in this folder:
+   `build\Release\harness.exe %CD%\build\Release victory-image-test.dll` (also with `larp-image-test.dll` and
+   `darner-image-test.dll`). The harness needs the full path of the folder. CI runs the same on every push.
 3. A release is a tag `vX.Y.Z`. The release workflow builds `vicerpf_mods.dll`, writes its SHA-256 to
    `vicerpf_mods.dll.sha256`, and attests both files with GitHub's build provenance. Check a download with
    `gh attestation verify vicerpf_mods.dll --repo 0x000NULL/vicerpf-modloader`. From v0.2.5 on the DLL is also signed
@@ -56,8 +58,8 @@ first time is as its DirectStorage file. The second is a plain handle that reads
 gets closed.
 
 A mod can also add an archive the game folder doesn't have. The game asks for an archive's attributes before it opens
-it, so the loader answers that from `mods\rpf` too, for the same paths. The stand-in check covers this. It hasn't been
-tried in the game yet.
+it, so the loader answers that from `mods\rpf` too, for the same paths. The stand-in check covers this. In the
+game (under larp, 2026-12-22) props from two added archives drew.
 
 The rebuilt files are listed once, when the loader is loaded. One of them might not open later, because an uninstall
 or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
@@ -137,8 +139,10 @@ late. A loose file is registered once: when the game brings a file of its name a
 loaded a second time, it gets the index it had. The game may drop the file before that load. Then a loose file that was
 added as new goes in again when the start-up packs are in, and one that replaced a game file goes in again when the game
 brings that file. For this the start-up packs' function and the lookup of the game's file lists have to be found, and the
-log says so if one wasn't. New car models and a second load haven't been tried in the game yet, only in the test harness.
-These are read once, at start. When two mods have a file of the same name, the first mod's is used.
+log says so if one wasn't. In the game (under larp, 2026-12-22 and 2026-12-23) new cars spawned
+and drove, also after a save was loaded. The game kept the loose files in the load whose log we checked, so putting
+dropped files back has only been seen in the test harness.
+Streamed files are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
 and a new prop, a model and its archetype added loose, spawned under its own name.
@@ -246,7 +250,7 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last two under larp.
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last three under larp.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
 - 2026-12-02: two launches crashed on resources written by the old writer (vicerpf up to 0.2.1). A later launch that
@@ -264,11 +268,12 @@ All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last 
 - 2026-12-20, under larp (13:08): the loader of ebf5d2c with V10's billboards rebuilt, and a stand-in plugin of ours
   that reads the title's 14 entry bytes the way bbc-mods' `xinput1_4.dll` does. The bytes matched the game's own as
   the image mapped and 5, 30 and 60 s later, and the start-up they jump to was hooked ("entry point at ... left as it
-  is; the start-up it goes on to, at ...: MH_OK"). The game read all three rebuilt models. Logs in
-  `H:\GTA6\layers\results\vicerpf-v27-v73-v41entry-larp-20261220-130851` on the test PC.
+  is; the start-up it goes on to, at ...: MH_OK"). The game read all three rebuilt models.
 - 2026-12-20, under larp (13:44): the loader of d8008a2 (with the guard on the `.exe`'s headers) and V10's billboards
   as sized resource files. The entry point was left as it is, and the game read and drew all three rebuilt models.
-  Logs in `H:\GTA6\layers\results\vicerpf-v27-v74-v43vres-larp-20261220-134419` on the test PC.
+- 2026-12-22 and 2026-12-23, under larp: the loader of v0.2.6. A new car whose model is a loose file was in the game's
+  car list. With v0.2.5 the same files left it out. New cars spawned and drove, also after a copied save was loaded with
+  the loose files in place. Props from two archives the game folder doesn't have drew.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
@@ -340,6 +345,6 @@ You need Visual Studio 2022 and CMake 3.21+:
 ```
 cmake -S . -B build -A x64
 cmake --build build --config Release
-build\Release\harness.exe build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, a rebuilt file removed after load read GAMEGONE, signature check off
-build\Release\harness.exe build\Release larp-image-test.dll %CD%\build\Release\game\title.exe     # ...; by full path: common.rpf read MOD, the store (\\?\) read STORE, the pack's store read PACKSTORE
+build\Release\harness.exe %CD%\build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, a rebuilt file removed after load read GAMEGONE, signature check off
+build\Release\harness.exe %CD%\build\Release larp-image-test.dll %CD%\build\Release\game\title.exe     # ...; by full path: common.rpf read MOD, the store (\\?\) read STORE, the pack's store read PACKSTORE
 ```
