@@ -408,10 +408,12 @@ struct PatchHandle {
     int opening = 0;                      // the same for a handle and its duplicates, which share the completion port
     HANDLE port = nullptr;                // the port the game tied to it, by a handle of our own, or null
     void* key = nullptr;
+    bool portKnown = true;                // false: it may be tied to a port we haven't seen or couldn't keep
 };
-const int kMaxPatchHandles = 256;
+const int kMaxPatchHandles = 4096;
 PatchHandle g_patchHandles[kMaxPatchHandles];
 std::atomic<int> g_nPatchHandles{0};
+std::atomic<int> g_notFollowed{0};  // how often the log has said that a handle can't be followed
 int g_nOpenings = 0;
 
 using Close = BOOL(WINAPI*)(HANDLE);
@@ -420,7 +422,9 @@ using Query = LONG(NTAPI*)(HANDLE, void*, void*, ULONG, ULONG);
 using SetInfo = LONG(NTAPI*)(HANDLE, void*, void*, ULONG, ULONG);
 using QueueApc = LONG(NTAPI*)(HANDLE, void*, void*, void*, void*);
 using PostPort = LONG(NTAPI*)(HANDLE, void*, void*, LONG, ULONG_PTR);
+using NtCloseFn = LONG(NTAPI*)(HANDLE);
 Close g_close = nullptr;
+NtCloseFn g_ntClose = nullptr;
 Duplicate g_duplicate = nullptr;
 Query g_query = nullptr;
 SetInfo g_setInfo = nullptr;
@@ -428,7 +432,7 @@ QueueApc g_queueApc = nullptr;
 PostPort g_postPort = nullptr;
 
 // FILE_INFORMATION_CLASS, which winternl.h has only in part
-enum : ULONG { kFileBasic = 4, kFileStandard = 5, kFileInternal = 6, kFileMode = 16, kFileAll = 18, kFileCompletion = 30, kFileNetworkOpen = 34, kFileReplaceCompletion = 61 };
+enum : ULONG { kFileBasic = 4, kFileStandard = 5, kFileInternal = 6, kFileAccess = 8, kFileMode = 16, kFileAll = 18, kFileCompletion = 30, kFileNetworkOpen = 34, kFileReplaceCompletion = 61 };
 const LONG kPending = static_cast<LONG>(STATUS_PENDING);
 const LONG kBufferOverflow = static_cast<LONG>(0x80000005);  // STATUS_BUFFER_OVERFLOW
 
@@ -466,9 +470,9 @@ PatchHandle* findPatchHandle(HANDLE h) {
     return nullptr;
 }
 
-// past our own hook, which would look for the handle
+// Past our own hook, which would look for the handle and may take g_lock: that can be held here.
 void closeOwn(HANDLE h) {
-    if (h) g_close ? g_close(h) : CloseHandle(h);
+    if (h) g_ntClose(h);
 }
 
 // A handle of our own of PORT, as the game may close its one. Past our own hook: g_lock is held here.
@@ -491,30 +495,53 @@ void forgetPatched(HANDLE h) {
     if (PatchHandle* p = findPatchHandle(h)) freePatchHandle(*p);
 }
 
-// ORIG: the handle H is a duplicate of, or null when H is a new opening of F.
-void rememberPatched(HANDLE h, PatchedFile* f, HANDLE orig = nullptr) {
-    if (!f || !h || h == INVALID_HANDLE_VALUE) return;
-    forgetPatched(h);  // the value of a handle that was closed unseen
+// ORIG: the handle H is a duplicate of, or null when H is a new opening of F. PORTKNOWN: H was seen from its opening on.
+// False when H can't be followed.
+bool rememberPatched(HANDLE h, PatchedFile* f, HANDLE orig = nullptr, bool portKnown = true) {
+    if (!f || !h || h == INVALID_HANDLE_VALUE) return false;
     {
         std::lock_guard<std::mutex> lock(g_lock);
-        const PatchHandle* from = findPatchHandle(orig);
-        HANDLE port = from ? keepPort(from->port) : nullptr;
+        if (PatchHandle* old = findPatchHandle(h)) freePatchHandle(*old);  // the value of a handle that was closed unseen
         const int count = g_nPatchHandles.load();
         int i = 0;
         while (i < count && g_patchHandles[i].handle.load()) i++;
-        if (i < kMaxPatchHandles && (port || !from || !from->port)) {
+        if (i < kMaxPatchHandles) {
+            const PatchHandle* from = findPatchHandle(orig);
             PatchHandle& p = g_patchHandles[i];
             p.file.store(f);
             p.opening = from ? from->opening : ++g_nOpenings;
-            p.port = port;
+            p.port = from ? keepPort(from->port) : nullptr;
             p.key = from ? from->key : nullptr;
+            p.portKnown = from ? from->portKnown && (p.port || !from->port) : portKnown && !orig;
             p.handle.store(h);
             if (i == count) g_nPatchHandles.store(count + 1);
-            return;
+            return true;
         }
-        closeOwn(port);
     }
-    logf(L"patch: one more handle of %s can't be followed: it is read without the patches", f->path.c_str());
+    if (g_notFollowed.fetch_add(1) < 20) logf(L"patch: one more handle of %s can't be followed: it is read without the patches", f->path.c_str());
+    return false;
+}
+
+// Whether H, open on F, may be given F's other write time: its reads are patched, or it can't read. A handle that was not
+// seen opened is followed from here on. One that can write, or that there is no room for, reads the game's bytes, so it has
+// to have the real time: a layer would keep those bytes under the other one.
+bool followed(HANDLE h, PatchedFile* f) {
+    const PatchHandle* known = findPatchHandle(h);
+    if (known && known->file.load() == f) return true;
+    IO_STATUS_BLOCK iosb{};
+    ACCESS_MASK access = 0;
+    if (g_query(h, &iosb, &access, sizeof access, kFileAccess) < 0 || access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) return false;
+    return !(access & FILE_READ_DATA) || rememberPatched(h, f, nullptr, false);
+}
+
+// H has a duplicate that isn't followed: a port tied through that one goes unseen.
+void doubtPort(HANDLE h) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    const PatchHandle* known = findPatchHandle(h);
+    if (!known) return;
+    const int opening = known->opening, count = g_nPatchHandles.load();
+    for (int i = 0; i < count; i++)
+        if (g_patchHandles[i].handle.load() && g_patchHandles[i].opening == opening) g_patchHandles[i].portKnown = false;
 }
 
 // NtDuplicateObject (DuplicateHandle): a duplicate of a patched file's handle within the game is that file's too.
@@ -525,7 +552,7 @@ LONG NTAPI hkDuplicate(HANDLE from, HANDLE h, HANDLE to, HANDLE* out, ACCESS_MAS
     if (!f || !here(from)) return g_duplicate(from, h, to, out, access, attributes, options);
     // DUPLICATE_CLOSE_SOURCE closes H whether or not the rest works. It is done here, once the duplicate has H's port.
     const LONG status = g_duplicate(from, h, to, out, access, attributes, options & ~static_cast<ULONG>(DUPLICATE_CLOSE_SOURCE));
-    if (status >= 0 && out && here(to)) rememberPatched(*out, f, h);
+    if (status >= 0 && to && !(out && here(to) && rememberPatched(*out, f, h))) doubtPort(h);
     if (options & DUPLICATE_CLOSE_SOURCE) {
         forgetPatched(h);
         closeOwn(h);
@@ -541,36 +568,31 @@ LONG NTAPI hkSetInfo(HANDLE h, void* iosb, void* info, ULONG len, ULONG cls) {
     if (status < 0 || (cls != kFileCompletion && cls != kFileReplaceCompletion) || !info || len < sizeof(Tied)) return status;
     if (!findPatchHandle(h)) return status;
     const Tied tied = *static_cast<const Tied*>(info);
-    bool kept = true;
-    {
-        std::lock_guard<std::mutex> lock(g_lock);
-        const PatchHandle* known = findPatchHandle(h);
-        const int opening = known ? known->opening : 0, count = g_nPatchHandles.load();
-        for (int i = 0; i < count; i++) {
-            PatchHandle& p = g_patchHandles[i];
-            if (!p.handle.load() || p.opening != opening) continue;
-            closeOwn(p.port);
-            p.port = keepPort(tied.port);
-            p.key = tied.key;
-            if (p.port || !tied.port) continue;
-            freePatchHandle(p);  // without the port the game would never be told of a patched read
-            kept = false;
-        }
+    std::lock_guard<std::mutex> lock(g_lock);
+    const PatchHandle* known = findPatchHandle(h);
+    const int opening = known ? known->opening : 0, count = g_nPatchHandles.load();
+    for (int i = 0; i < count; i++) {
+        PatchHandle& p = g_patchHandles[i];
+        if (!p.handle.load() || p.opening != opening) continue;
+        closeOwn(p.port);
+        p.port = keepPort(tied.port);
+        p.key = tied.key;
+        p.portKnown = p.port || !tied.port;
     }
-    if (!kept) logf(L"patch: a completion port can't be kept: its file is read without the patches");
     return status;
 }
 
 // NtQueryInformationFile: every way to ask an open file for its write time ends in it (GetFileInformationByHandle, its Ex
 // form, GetFileTime). VODKA keeps unpacked blocks on disk under the file's name, size, write time and offset, and uses
 // those without reading the file. So a patched file is given another write time, which follows from its patches: blocks
-// kept without the patches, or with others, aren't found, and a game without the patches doesn't find ours.
+// kept without the patches, or with others, aren't found, and a game without the patches doesn't find ours. Only a handle
+// whose reads are patched gets it (followed).
 LONG NTAPI hkQuery(HANDLE h, void* iosb, void* info, ULONG len, ULONG cls) {
     const LONG status = g_query(h, iosb, info, len, cls);
     if ((cls != kFileBasic && cls != kFileAll && cls != kFileNetworkOpen) || !info || !g_patching.load()) return status;
     if (status < 0 && status != kBufferOverflow) return status;  // that one: only the name at the end of kFileAll is cut off
     PatchedFile* f = patchedFileOf(h);
-    if (!f) return status;
+    if (!f || !followed(h, f)) return status;
     uint8_t* at = static_cast<uint8_t*>(info) + offsetof(FILE_BASIC_INFO, LastWriteTime);  // the same place in all three
     int64_t written = 0;
     memcpy(&written, at, sizeof written);
@@ -599,23 +621,51 @@ void applyPatches(PatchedFile& f, void* buf, uint64_t off, uint64_t n) {
     }
 }
 
+// Room for N bytes that nobody looks at, shared by every read that needs some. Never freed: a read may still be under way.
+void* discarded(ULONG n) {
+    static std::mutex lock;
+    static void* room = nullptr;
+    static SIZE_T size = 0;
+    std::lock_guard<std::mutex> hold(lock);
+    if (n > size) {
+        SIZE_T more = 1u << 20;
+        while (more < n) more *= 2;  // doubling: the old ones add up to less than the last
+        void* bigger = VirtualAlloc(nullptr, more, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!bigger) return nullptr;
+        room = bigger, size = more;
+    }
+    return room;
+}
+
 // A read at OFF that touches a patch of F; the other arguments are NtReadFile's. Windows tells the game that a read is
 // done as the bytes arrive, before we could change them. So the read is made without the game's event, callback and
 // completion port, waited for and patched, and only then is the game told, in each way it asked for. On an overlapped
-// handle the answer is always STATUS_PENDING, which it has to expect there.
+// handle the answer is always STATUS_PENDING, which it has to expect there. Where the handle may be tied to a completion
+// port we don't have, Windows has to tell the game: once the patched bytes are in, the same read is made again as the game
+// asked for it, only into memory nobody looks at.
 LONG patchedRead(PatchedFile& f, uint64_t off, HANDLE h, HANDLE ev, void* apc, void* ctx, IO_STATUS_BLOCK* iosb, void* buf, ULONG n, PLARGE_INTEGER at, PULONG key) {
-    HANDLE port = nullptr;
-    void* portKey = nullptr;
-    if (ctx && !apc) {  // kept from the start: the game may close the file before the read is done, and is told all the same
-        std::lock_guard<std::mutex> lock(g_lock);
-        const PatchHandle* known = findPatchHandle(h);
-        if (known) port = keepPort(known->port), portKey = known->key;
-        // being closed, or no handle left to give: better the game's own bytes than a read it never hears of
-        if (!known || (known->port && !port)) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
-    }
     IO_STATUS_BLOCK asked{}, mine{};
     ULONG mode = 0;
     const bool sync = g_query(h, &asked, &mode, sizeof mode, kFileMode) >= 0 && (mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+    HANDLE port = nullptr;
+    void* portKey = nullptr;
+    void* again = nullptr;
+    if (ctx && !apc && !sync) {  // kept from the start: the game may close the file before the read is done, and is told all the same
+        bool portKnown = false;
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            if (const PatchHandle* known = findPatchHandle(h)) {
+                port = keepPort(known->port), portKey = known->key;
+                portKnown = known->portKnown && (port || !known->port);
+            }
+        }
+        if (!portKnown) {
+            closeOwn(port);
+            port = nullptr;
+            again = discarded(n);
+            if (!again) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);  // no memory: better the game's own bytes than a read it never hears of
+        }
+    }
     // with no event of the game's, Windows signals the file itself, so ours has to do without one too
     HANDLE done = !sync && ev ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
     volatile LONG& state = mine.Status;
@@ -632,6 +682,7 @@ LONG patchedRead(PatchedFile& f, uint64_t off, HANDLE h, HANDLE ev, void* apc, v
         return status;
     }
     if (result >= 0) applyPatches(f, buf, off, mine.Information);
+    if (again) return g_read(h, ev, apc, ctx, iosb, again, n, at, key);
     iosb->Information = mine.Information;
     InterlockedExchange(&iosb->Status, result);  // after the rest: the game may be watching it
     if (port) g_postPort(port, portKey, ctx, result, mine.Information);
@@ -691,8 +742,8 @@ LONG NTAPI hkRead(HANDLE h, HANDLE ev, void* apc, void* ctx, void* iosb, PVOID b
 HANDLE WINAPI hkReOpen(HANDLE orig, DWORD access, DWORD share, DWORD flags) {
     HANDLE h = g_reopen(orig, access, share, flags);
     if (h != INVALID_HANDLE_VALUE && h) {
-        const PatchHandle* known = findPatchHandle(orig);
-        if (known && !(access & (GENERIC_WRITE | GENERIC_ALL))) rememberPatched(h, known->file.load());
+        // the file itself is asked: ORIG may be one we don't follow, as it can't read
+        if (g_patching.load() && !(access & (GENERIC_WRITE | GENERIC_ALL))) rememberPatched(h, patchedFileOf(h));
         int count = g_nHandles.load();
         for (int i = 0; i < count; i++) {
             if (g_handles[i].load() == orig) {
@@ -711,8 +762,13 @@ BOOL WINAPI hkClose(HANDLE h) {
         HANDLE cur = h;
         g_handles[i].compare_exchange_strong(cur, nullptr);
     }
-    forgetPatched(h);
     return g_close(h);
+}
+
+// NtClose: CloseHandle ends in it, and a layer may call it itself.
+LONG NTAPI hkNtClose(HANDLE h) {
+    forgetPatched(h);
+    return g_ntClose(h);
 }
 
 // A rebuilt file listed at load that does not open now (removed or locked since, by an uninstall or a
@@ -1642,14 +1698,15 @@ void hookFiles() {
             g_queueApc = reinterpret_cast<QueueApc>(GetProcAddress(nt, "NtQueueApcThread"));
             g_postPort = reinterpret_cast<PostPort>(GetProcAddress(nt, "NtSetIoCompletion"));
             patching = g_queueApc && g_postPort &&
+                       hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtClose")), reinterpret_cast<void*>(&hkNtClose), &g_ntClose, L"NtClose") &&
                        hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtDuplicateObject")), reinterpret_cast<void*>(&hkDuplicate), &g_duplicate, L"NtDuplicateObject") &&
                        hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtSetInformationFile")), reinterpret_cast<void*>(&hkSetInfo), &g_setInfo, L"NtSetInformationFile") &&
                        hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtQueryInformationFile")), reinterpret_cast<void*>(&hkQuery), &g_query, L"NtQueryInformationFile");
         }
         const bool read = hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
-        const bool close = hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
+        hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
-        g_patching.store(patching && read && close);
+        g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
     }
 }

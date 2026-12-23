@@ -568,10 +568,97 @@ static int duplicatePorts(HANDLE plain, const std::string& want) {
     return bad;
 }
 
-// A patched file's handle closed behind the loader's back (NtClose), and its value used again for another file: that file
+using NtCloseFn = LONG(NTAPI*)(HANDLE);
+// A copy of Windows' NtClose, made before the loader hooks it: a close the loader doesn't see. It is a bare system call,
+// so it runs anywhere.
+static NtCloseFn unseenClose() {
+    void* code = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    memcpy(code, reinterpret_cast<const void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtClose")), 32);
+    return reinterpret_cast<NtCloseFn>(code);
+}
+
+// An opening the loader doesn't see: the title's CreateFileW is kernel32's, this is the one below it.
+static HANDLE openUnseen(const wchar_t* path, DWORD access, DWORD flags) {
+    using CreateW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+    static auto create = reinterpret_cast<CreateW>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CreateFileW"));
+    return create(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr);
+}
+
+// The other write time and the new bytes go together. A handle the loader didn't see opened gets both once it is asked for
+// its time, also when it was tied to a completion port before. One that can only be asked gets the time, and a handle
+// reopened from it for reading the bytes too. One that can write gets neither. SHIFTED, REAL: async.rpf's two write times.
+static int unseenHandles(const std::string& stock, const std::string& want, uint64_t shifted, uint64_t real, std::string* failed) {
+    int bad = 0;
+    auto check = [&](bool ok, const char* what) { if (!ok) bad++, *failed += std::string(what) + " "; };
+    HANDLE h = openUnseen(L"async.rpf", GENERIC_READ, 0);
+    check(readsPatched(h, stock), "not-unseen");
+    check(writeTime(h) == shifted && readsPatched(h, want), "read");
+    CloseHandle(h);
+    h = openUnseen(L"async.rpf", FILE_READ_ATTRIBUTES, 0);
+    check(writeTime(h) == shifted, "ask");
+    HANDLE again = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+    check(readsPatched(again, want) && writeTime(again) == shifted, "reopen");
+    CloseHandle(again);
+    CloseHandle(h);
+    h = openUnseen(L"async.rpf", GENERIC_READ | GENERIC_WRITE, 0);
+    check(writeTime(h) == real && readsPatched(h, stock), "write");
+    CloseHandle(h);
+
+    char* buf = static_cast<char*>(VirtualAlloc(nullptr, 65536, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    for (DWORD cache : {DWORD{0}, DWORD{FILE_FLAG_NO_BUFFERING}})
+        for (bool withEvent : {false, true})
+            for (bool skip : {false, true})
+                for (int round = 0; round < 60; round++) {
+                    h = openUnseen(L"async.rpf", GENERIC_READ, FILE_FLAG_OVERLAPPED | cache);
+                    HANDLE port = CreateIoCompletionPort(h, nullptr, 77, 0);
+                    if (skip) SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS);
+                    const bool asked = writeTime(h) == shifted;
+                    memset(buf, 0, 65536);
+                    OVERLAPPED ov{}, *o = nullptr;
+                    if (withEvent) ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                    DWORD got = 0;
+                    ULONG_PTR key = 0;
+                    const BOOL atOnce = ReadFile(h, buf, 65536, nullptr, &ov);
+                    bool ok = asked && started(atOnce);
+                    if (ok && !(atOnce && skip)) ok = GetQueuedCompletionStatus(port, &got, &key, &o, 2000) && got == 65536 && key == 77 && o == &ov;
+                    ok = ok && holds(buf, want, 0, 65536) && !(GetQueuedCompletionStatus(port, &got, &key, &o, 0) || o);
+                    ok = ok && (!withEvent || WaitForSingleObject(ov.hEvent, 2000) == WAIT_OBJECT_0);
+                    check(ok, "port");
+                    CloseHandle(h);
+                    CloseHandle(port);
+                    if (ov.hEvent) CloseHandle(ov.hEvent);
+                    if (bad > 5) return bad;
+                }
+    VirtualFree(buf, 0, MEM_RELEASE);
+    return bad;
+}
+
+// The loader follows 4,096 handles. One more reads the game's bytes and has the real write time, and NtClose makes room again.
+static int fullTable(Open open, const std::string& stock, const std::string& want, uint64_t shifted, uint64_t real) {
+    auto ntClose = reinterpret_cast<NtCloseFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtClose"));
+    int bad = 0;
+    for (int round = 0; round < 2; round++) {
+        HANDLE all[4200];
+        int patched = 0;
+        for (HANDLE& h : all) h = open(L"async.rpf");
+        for (HANDLE h : all) {
+            const uint64_t time = writeTime(h);
+            const bool isPatched = readsPatched(h, want);
+            patched += isPatched;
+            bad += isPatched ? time != shifted : time != real || !readsPatched(h, stock);
+        }
+        bad += patched < 4000 || patched > 4096;
+        for (HANDLE h : all) ntClose(h);
+    }
+    HANDLE h = open(L"async.rpf");
+    bad += writeTime(h) != shifted || !readsPatched(h, want);
+    CloseHandle(h);
+    return bad;
+}
+
+// A patched file's handle closed behind the loader's back (unseenClose), and its value used again for another file: that file
 // keeps its own bytes and write time, and so does a handle reopened from it. OTHER: what that file holds.
-static int reusedValues(Open open, const std::string& other, uint64_t otherTime) {
-    auto ntClose = reinterpret_cast<LONG(NTAPI*)(HANDLE)>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtClose"));
+static int reusedValues(Open open, NtCloseFn ntClose, const std::string& other, uint64_t otherTime) {
     int bad = 0, reused = 0;
     for (int i = 0; i < 20; i++) {
         HANDLE h = open(L"big.rpf");
@@ -593,7 +680,7 @@ static int reusedValues(Open open, const std::string& other, uint64_t otherTime)
 // game's own big.rpf (loose\amod\patch\big.rpf\*.bin): whole reads, reads that hold only part of a range, sequential reads
 // and a reopened handle get the new bytes; the rest of the file, the file on disk, and other files stay the game's. A patch
 // made for other bytes, an overlapping one and one that is no patch file are refused. The patched file's write time has to
-// be another one, the same by every way of asking and through a handle the loader didn't see opened; other files keep theirs.
+// be another one, the same by every way of asking; other files and a handle that can write keep the real one.
 static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     const std::string stock = "0123456789ABCDEFGHIJ", want = "0123xyz789ABCDEFGHIQ";
     const std::wstring at = dir + sep + L"loose" + sep + L"amod" + sep + L"patch" + sep, game = dir + sep + L"game" + sep;
@@ -611,6 +698,7 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     putPatch(at + L"other.rpf" + sep + L"later.bin", stock, 0, "!!!", false, 1);
     put(at + L"other.rpf" + sep + L"nopatch.bin", "not a patch file, but long enough to hold a header");
     if (!CopyFileW((dir + sep + L"larp-image-test.dll").c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in\n"); return 1; }
+    const NtCloseFn closeUnseen = unseenClose();
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     HMODULE title = LoadLibraryW((dir + sep + L"larp-image-test.dll").c_str());
     if (!title) { printf("FAIL: the stand-in image did not load\n"); return 1; }
@@ -647,24 +735,28 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     CloseHandle(o);
     HANDLE d = CreateFileW((game + L"big.rpf").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);  // for writing too: never patched
     const std::string disk = readAt(d, 0, 20);
-    const uint64_t unseen = writeTime(d);
+    const uint64_t writing = writeTime(d);
     CloseHandle(d);
     const uint64_t real = timeOnDisk(game + L"big.rpf"), otherReal = timeOnDisk(game + L"other.rpf");
     HANDLE plain = open(L"async.rpf");
     std::string failed;
     const int badAsync = asyncReads(plain, asyncWant, &failed);
-    const int badDup = duplicateReads(open, asyncWant), badPort = duplicatePorts(plain, asyncWant), badReused = reusedValues(open, stock, otherReal);
-    CloseHandle(plain);
-    const bool timeOk = told && told < real && (real - told) % 10000000 == 0 && unseen == told && otherTold == otherReal;
+    const int badDup = duplicateReads(open, asyncWant), badPort = duplicatePorts(plain, asyncWant), badReused = reusedValues(open, closeUnseen, stock, otherReal);
+    const uint64_t asyncTold = writeTime(plain), asyncReal = timeOnDisk(game + L"async.rpf");
+    CloseHandle(plain);  // it is not shared for writing
+    std::string failedUnseen;
+    const int badUnseen = asyncTold == asyncReal ? 1 : unseenHandles(async, asyncWant, asyncTold, asyncReal, &failedUnseen);
+    const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal);
+    const bool timeOk = told && told < real && (real - told) % 10000000 == 0 && writing == real && otherTold == otherReal;
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
     const bool logOk = logLines(log, ".bin: ready, ") == 3 && logLines(log, "c_overlap.bin: not used: another patch") == 1 &&
                        logLines(log, "wrong.bin: not used: the game's file is not") == 1 && logLines(log, "patch.bin: not used: it is not a patch") == 1 &&
                        logLines(log, "later.bin: not used: it is not a patch") == 1 && logLines(log, "a.bin: used, ") == 20;
     for (const wchar_t* f : {L"big.rpf\\a.bin", L"big.rpf\\b.bin", L"async.rpf\\d.bin",
                              L"big.rpf\\c_overlap.bin", L"other.rpf\\wrong.bin", L"other.rpf\\later.bin", L"other.rpf\\nopatch.bin"}) DeleteFileW((at + f).c_str());
-    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && seq == want && other == stock && disk == stock && logOk && timeOk;
-    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles; sequential %s, "
-           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused,
+    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && seq == want && other == stock && disk == stock && logOk && timeOk;
+    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles; sequential %s, "
+           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull,
            seq.c_str(), other.c_str(), disk.c_str(), timeOk ? "another one" : "WRONG", logOk ? "right" : "WRONG");
     return ok ? 0 : 1;
 }

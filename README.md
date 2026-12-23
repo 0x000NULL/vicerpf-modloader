@@ -224,8 +224,9 @@ at start.
 
 The log says `ready` for each patch taken and `used` for its first 20 reads. What it can't do:
 
-- A handle that another process duplicated into the game isn't known to the loader, so reads through it keep the game's
-  bytes. The game's own duplicates (`DuplicateHandle`) are followed.
+- A handle the loader didn't see opened, such as one that another process duplicated into the game, reads the game's bytes
+  until its write time is asked for (below). The game's own duplicates (`DuplicateHandle`) are followed.
+- 4,096 open handles of patched files are followed at a time. One more reads the game's bytes, and the log says so.
 - With an overlapped read that has no event, another thread waiting on the file handle itself can wake just before the new
   bytes are in. The thread that made the read, events, callbacks and completion ports are told only after.
 - Reads through a file mapping aren't seen.
@@ -237,7 +238,9 @@ waited for. The new bytes go in, and then the game is told in the way it asked f
 VODKA keeps unpacked blocks in `dstorage` in its cache folder, under the file's name, size, write time and offset, and uses
 them without reading the archive. A block kept from before would hide a patch. So the loader gives a patched file another
 write time, by 1 second to 194 days earlier, which follows from its patches. It does this in `NtQueryInformationFile`, and
-the file itself isn't changed. Blocks kept without the patches, or with other ones, aren't found then. The cost is that none
+the file itself isn't changed. Only a handle whose reads are patched, or that can't read, is given that time, as a block of
+the game's own bytes kept under it would hide the patch from then on. A handle that the loader didn't see opened is followed
+from the moment it is asked for its time. One that can't be, or that can write, gives the real time. Blocks kept without the patches, or with other ones, aren't found then. The cost is that none
 of the file's kept blocks are used, so they are all unpacked again. In a cache that is at its size limit (8 GB) VODKA kept no
 new ones, so that happens in every session. A cache folder of its own for the patched setup avoids it.
 
@@ -450,7 +453,9 @@ DLL named `victory-image-test.dll`. What it checks:
   another write time, the same by every way of asking, and other files their own. Overlapped reads, cached and straight
   from the disk, have to have the new bytes when their event, file handle, callback, completion port or thread pool says so.
   A read whose file is closed meanwhile has to be told of too. Duplicated handles have to read the new bytes, and another
-  file that gets a closed handle's value has to keep its own bytes and write time
+  file that gets a closed handle's value has to keep its own bytes and write time. A handle has to have the other write time
+  and the new bytes, or neither: also one the loader didn't see opened, one that can write, and one more than it can follow.
+  Handles closed by `NtClose` have to make room for others
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The
