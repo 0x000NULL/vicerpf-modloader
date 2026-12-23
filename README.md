@@ -273,7 +273,8 @@ All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last 
   as sized resource files. The entry point was left as it is, and the game read and drew all three rebuilt models.
 - 2026-12-22 and 2026-12-23, under larp: the loader of v0.2.6. A new car whose model is a loose file was in the game's
   car list. With v0.2.5 the same files left it out. New cars spawned and drove, also after a copied save was loaded with
-  the loose files in place. Props from two archives the game folder doesn't have drew.
+  the loose files in place. Props from two archives the game folder doesn't have drew with an earlier build of it
+  (02bcb47).
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
