@@ -309,11 +309,11 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `HARNESS_LOOSE=stream`, `vicerpf_stream_files` has to list the replaced and the added file, with their flags,
   type, key and index, and keep to `max`. An empty file, a plain file over a resource and a resource of another
   version have to be left out, with the game's own registered. Then the stand-in drops every file, as a save load may:
-  each loose file the archive brings again has to get a new index, also when something else took its name first. With
-  stores that answer for no name, the files have to stay listed and none may be registered twice
+  each loose file the archive brings again has to get a new index, also when something else took its name first
 - with `HARNESS_LOOSE=startup`, the same files come in through the stand-in's start-up packs' function, and the new
   one has to be registered when it returns. After a drop, a file added as new has to come back even if the archive that
-  also had one of its name doesn't
+  also had one of its name doesn't. With stores that answer for no name, the files have to stay listed, each
+  has to keep its index, and a new one isn't added twice
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from
