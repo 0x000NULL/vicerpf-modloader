@@ -33,6 +33,8 @@ jobs:
           & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
           # two loader copies in one mods folder: the second stands down
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
+          # the title mapped and bound before the loader is loaded, with other threads running
+          & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
       # Signed with Azure Artifact Signing once the repo variable ARTIFACT_SIGNING_ACCOUNT is set (with the variables
       # ARTIFACT_SIGNING_ENDPOINT and ARTIFACT_SIGNING_PROFILE and the secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and
       # AZURE_SUBSCRIPTION_ID); until then the DLL goes out unsigned, as before. Signed before it is hashed and attested.
