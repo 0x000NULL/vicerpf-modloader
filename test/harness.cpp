@@ -9,6 +9,8 @@
 // whose RSC8 header doesn't match its length is refused. So is an empty one, one of a version the game doesn't read (over
 // a game file and as a new one) and a plain file over a resource: the game's own file has to be registered then.
 // =startup has the same files, registered inside the start-up packs' function: the new one has to be in when that returns.
+// HARNESS_OTHER=near or far, with =stream or =startup: another loader, here the harness, hooks RegisterStreamingFile first, with
+// an E9 rel32 jump or a 14-byte FF 25 one. The same files have to be registered, and each call has to reach the other hook too.
 // It also asks the stand-in for files' attributes, among them those of rpf\added\new.rpf, which only the mods folder has.
 // Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name] [<folder>\game\title.exe]
 // The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
@@ -50,6 +52,55 @@ static void ntRead(HANDLE h) {
     at.QuadPart = 1;
     nt(h, nullptr, nullptr, nullptr, iosb, buf, 2, &at, nullptr);
     CloseHandle(h);
+}
+
+// Another loader's hook on RegisterStreamingFile, there before vicerpf_mods.dll sees the title: this one's notification was
+// registered first, so it runs first (HARNESS_OTHER).
+using RegisterFile = uint32_t* (*)(uint32_t*, uint32_t);
+static RegisterFile g_otherNext = nullptr;
+static bool g_otherFar = false;
+static int g_otherCalls = 0;
+static uint32_t* otherRegister(uint32_t* out, uint32_t handle) {
+    g_otherCalls++;
+    return g_otherNext(out, handle);
+}
+static void jumpTo(unsigned char* at, const void* to) {  // jmp [rip+0]; the address
+    const unsigned char jmp[] = {0xFF, 0x25, 0, 0, 0, 0};
+    memcpy(at, jmp, 6);
+    memcpy(at + 6, &to, 8);
+}
+struct LoadedImage { ULONG flags; const void* fullName; const void* baseName; unsigned char* base; ULONG size; };
+static void CALLBACK otherLoader(ULONG reason, const LoadedImage* image, void*) {
+    static const unsigned char head[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x49, 0x89, 0xCE, 0x48, 0x8B, 0x0D};
+    if (reason != 1 || g_otherNext) return;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image->base + reinterpret_cast<const IMAGE_DOS_HEADER*>(image->base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    unsigned char* at = nullptr;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections && !at; i++) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        unsigned char* p = image->base + sec[i].VirtualAddress;
+        for (DWORD j = 0; j + sizeof head <= sec[i].Misc.VirtualSize && !at; j++)
+            if (!memcmp(p + j, head, sizeof head)) at = p + j;
+    }
+    if (!at) return;
+    unsigned char* mem = nullptr;  // within the 2 GB an E9 jump reaches: the bytes it takes with the way back, then the jump on
+    for (unsigned char* a = image->base + 0x1000000; !mem && a < image->base + 0x70000000; a += 0x10000)
+        mem = static_cast<unsigned char*>(VirtualAlloc(a, 64, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    DWORD old = 0;
+    if (!mem || !VirtualProtect(at, 16, PAGE_EXECUTE_READWRITE, &old)) return;
+    const size_t taken = g_otherFar ? 16 : 6;  // whole instructions
+    memcpy(mem, at, taken);
+    jumpTo(mem + taken, at + taken);
+    if (g_otherFar) jumpTo(at, reinterpret_cast<const void*>(&otherRegister));
+    else {
+        jumpTo(mem + 32, reinterpret_cast<const void*>(&otherRegister));
+        const int32_t rel = static_cast<int32_t>(mem + 32 - (at + 5));
+        at[0] = 0xE9;
+        memcpy(at + 1, &rel, 4);
+    }
+    VirtualProtect(at, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 16);
+    g_otherNext = reinterpret_cast<RegisterFile>(mem);
 }
 
 // How many lines of the loader's log hold `text`.
@@ -1049,12 +1100,22 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
     const wchar_t* exe = argc > 3 ? argv[3] : nullptr;
     if (exe && !CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to the original executable's path\n"); return 1; }
+    wchar_t other[8] = {};
+    GetEnvironmentVariableW(L"HARNESS_OTHER", other, 8);
+    if (other[0]) {
+        g_otherFar = wcscmp(other, L"far") == 0;
+        using Notify = LONG(NTAPI*)(ULONG, void(CALLBACK*)(ULONG, const LoadedImage*, void*), void*, void**);
+        void* cookie = nullptr;
+        auto notify = reinterpret_cast<Notify>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
+        if (!stream || !notify || notify(0, otherLoader, nullptr, &cookie)) { printf("FAIL: the other loader's hook could not be set up\n"); return 1; }
+    }
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     // listed at load, removed before the game opens it (an uninstall while the game runs)
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
     DeleteFileW((dir + sep + L"rpf" + sep + addedGone).c_str());
     HMODULE game = LoadLibraryW(image.c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
+    if (other[0] && !g_otherNext) { printf("FAIL: the other loader's hook was not made\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
     auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
     SetCurrentDirectoryW((dir + sep + L"game").c_str());
@@ -1085,6 +1146,15 @@ int wmain(int argc, wchar_t** argv) {
     auto registerArchive = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "registerArchive"));
     auto startupSets = reinterpret_cast<RegisterArchive>(GetProcAddress(game, "startupSets"));
     std::string registered = startup ? startupSets() : registerArchive();
+    if (other[0]) {  // each file the game was given went through the other hook too, and the log names its owner
+        int given = 0;
+        for (char c : registered) given += c == ' ';
+        if (g_otherCalls != given || logLines(dir + sep + L"vicerpf_mods.log", "was hooked before this loader, by") != 1 ||
+            logLines(dir + sep + L"vicerpf_mods.log", "harness.exe: this one goes on top") != 1) {
+            printf("FAIL: the other loader's hook saw %d of %d files, or the log doesn't name it\n", g_otherCalls, given);
+            return 1;
+        }
+    }
     // a loose file with no game file of its name is added only once its type has gone quiet for 2 s, so the first
     // pass replaces prop_a (by its 64-bit key: an archive's models have no 32-bit hash) and adds nothing; the
     // second, after the pause, adds prop_new. With the start-up packs' function the first pass adds it, with no pause.

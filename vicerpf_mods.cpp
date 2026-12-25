@@ -1619,12 +1619,45 @@ extern "C" __declspec(dllexport) uint32_t vicerpf_stream_files(vicerpf_stream_fi
     return n;
 }
 
+// RegisterStreamingFile when another loader hooked it before this one: found by what comes after its first 16 bytes, the
+// most such a jump takes, where it now starts with a jump (E9 rel32 or FF 25). The hook then goes on top of theirs:
+// MinHook moves their jump into the trampoline, so the game calls this loader, then the other one.
+std::vector<DWORD> findHookedRegister(const uint8_t* base) {
+    constexpr size_t kHead = 16;
+    std::vector<DWORD> out;
+    for (DWORD at : findMasked(base, kRegister + kHead, sizeof kRegister / 2 - kHead)) {
+        const uint8_t* p = base + at - kHead;
+        if (p[0] == 0xE9 || (p[0] == 0xFF && p[1] == 0x25)) out.push_back(at - static_cast<DWORD>(kHead));
+    }
+    if (out.size() != 1) return out;
+    uint8_t* to = const_cast<uint8_t*>(base) + out[0];
+    HMODULE owner = nullptr;
+    wchar_t name[MAX_PATH] = L"memory no module owns";
+    for (int i = 0; i < 3 && !owner; i++) {  // the jump, and the one in memory near the game that it may go through
+        MEMORY_BASIC_INFORMATION mi;
+        if (!VirtualQuery(to, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
+            static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < to + 6) break;
+        if (to[0] == 0xE9) to = ripTarget(to, 5);
+        else if (to[0] == 0xFF && to[1] == 0x25) {
+            const uint8_t* slot = ripTarget(to, 6);
+            if (!VirtualQuery(slot, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
+                static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < slot + 8) break;
+            memcpy(&to, slot, 8);
+        } else break;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(to), &owner))
+            GetModuleFileNameW(owner, name, MAX_PATH);
+    }
+    logf(L"stream: RegisterStreamingFile was hooked before this loader, by %s: this one goes on top", name);
+    return out;
+}
+
 // Finds RegisterStreamingFile, the collections' registry and lookup, and the raw streamer, and hooks the first. Only
 // with loose streamed files; a piece not found turns them off, and the log says which. session_startup_change_sets is
 // hooked too; without it new files only come in by the kQuietMs rule, too late for a car's model.
 void hookStreams(uint8_t* base) {
     if (g_stream.empty()) return;
     auto reg = findMasked(base, kRegister, sizeof kRegister / 2);
+    if (reg.empty()) reg = findHookedRegister(base);
     auto one = findMasked(base, kRegisterOne, sizeof kRegisterOne / 2);
     logf(L"stream: RegisterStreamingFile %zu found, the one-file registration %zu found", reg.size(), one.size());
     if (reg.size() != 1 || one.size() != 1) {

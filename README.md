@@ -341,6 +341,12 @@ before they hook the entry themselves: bbc-mods' `xinput1_4.dll` loaded nothing 
 of any other shape is hooked as before. This comes from VicePeds' patch to the loader (MIT, see
 `THIRD_PARTY_NOTICES.md`); thanks to VicePeds for finding it.
 
+Another loader can hook `RegisterStreamingFile` before this one does. The function then starts with a jump, so its usual
+bytes aren't found. The loader now looks for the rest of the function, puts its hook on top of the other one, and both
+get every call. The log names the other file: "RegisterStreamingFile was hooked before this loader, by ...". It works for a
+5-byte `E9` jump and a 14-byte `FF 25` one. The harness checks both. In the game we have tried the `E9` one, under larp
+with hooks of our own, not with another loader's.
+
 A mods folder on a real drive G: is meant to work under VODKA too. The harness checks it with a VODKA stand-in (a
 drive G: and VODKA's path rewrite). The loader has run in the game under VODKA, but not with the mods folder on a drive
 G:. The title opens its own files as `G:\...`, and VODKA's `CreateFileW` turns every `G:\` path into one below the
@@ -376,7 +382,7 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next four under larp, then
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next five under larp, then
 two under Coroq and two under larp-more-better. The larp-more-better ones are the contributor's, the others are ours.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
@@ -404,6 +410,9 @@ two under Coroq and two under larp-more-better. The larp-more-better ones are th
   (02bcb47).
 - 2026-12-25, under larp: the loader of fce91c7 (v0.2.7's code), one start. One loose file, the game's `water.zmt`
   with one height changed from 28.691 to 35.691. The game had the changed height.
+- 2026-12-25, under larp, on a copied save: v0.2.7 with the change for a hooked `RegisterStreamingFile`, one start. Two
+  plugins of our own hooked the function too, one before the loader and one after it. One new model and one replaced one
+  from `loose` were registered, and the new one spawned. The game's own model did too.
 - 2026-12-25, under Coroq 1.5.1, built from its source: the same loader and the same loose file. There were three starts:
   without the loader, with the loader alone, and with the loader and ViceHook. With the loader the game opened the loose
   file and had the changed height, both times. It closed normally each time. The loader and the `loose` folder were in
@@ -473,6 +482,8 @@ DLL named `victory-image-test.dll`. What it checks:
   one has to be registered when it returns. After a drop, a file added as new has to come back even if the archive that
   also had one of its name doesn't. With stores that answer for no name, the files have to stay listed, each
   has to keep its index, and a new one isn't added twice
+- with `HARNESS_OTHER=near` or `far`, the harness hooks `RegisterStreamingFile` before the loader does, with an `E9` or
+  an `FF 25` jump. The same files have to be registered, and the harness's hook has to see each of them
 - the stand-in's entry point (`test\entry.asm`, in the title's shape) has to keep the bytes its file has, and the
   start-up it jumps to has to be hooked instead
 - with `--vodka`, the folder is made drive G: and the title imports `CreateFileW` and the two attribute functions from
