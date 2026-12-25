@@ -11,10 +11,12 @@
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
 // through too), and the GetFileAttributesW and GetFileAttributesExW it calls before it opens an archive.
+// A title that is mapped and bound already when this DLL is loaded is hooked right away (mappedGame).
 // Log: vicerpf_mods.log beside the DLL, with every .rpf and .ttpf the game opens, and (the
 // first 200,000) reads of the rebuilt files: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
+#include <psapi.h>
 #include <share.h>
 #include <MinHook.h>
 #include <algorithm>
@@ -1297,7 +1299,6 @@ void* hkEntry(void* a, void* b, void* c, void* d) {
     return g_entry(a, b, c, d);
 }
 
-// bound: the title's imports are bound already (a PC build), so the files are hooked now, not at its entry point.
 // Whether every rebuilt archive still carries a valid signature, so the game's check can stay on: vicerpf
 // lists the archives it wrote in place (same length, same table of contents) in rpf\vicerpf-signed.txt, one
 // `<path>\t<size>\t<write time as FILETIME>` a line. A rebuilt .rpf that is not listed, or whose size or write
@@ -1353,6 +1354,7 @@ bool allSigned() {
     return true;
 }
 
+// bound: the title's imports are bound already (mappedGame), so the files are hooked now, not at its entry point.
 void install(uint8_t* base, bool bound = false) {
     g_base = base;
     logf(L"game image at %p", base);
@@ -1422,6 +1424,25 @@ bool namesGamePdb(const uint8_t* base, size_t size) {
 #endif
 }
 
+// The title among the modules that are loaded already, or null: this process's own executable (a PC build, whose ASI
+// loader's proxy DLL loads this one before the entry point runs), or the copy of a layer that maps the title and binds
+// its imports first and loads the mods after that. The list comes from the process's memory, so it is safe in DllMain.
+uint8_t* mappedGame() {
+    HMODULE loaded[2048];
+    DWORD bytes = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), loaded, sizeof loaded, &bytes)) {
+        logf(L"the loaded modules could not be listed (error %lu)", GetLastError());
+        return nullptr;
+    }
+    const size_t n = std::min<size_t>(bytes / sizeof(HMODULE), 2048);
+    for (size_t i = 0; i < n; i++) {
+        MODULEINFO m{};  // the size as Windows keeps it: a module may have wiped its own headers
+        if (!GetModuleInformation(GetCurrentProcess(), loaded[i], &m, sizeof m) || m.SizeOfImage < (64u << 20)) continue;
+        if (namesGamePdb(static_cast<const uint8_t*>(m.lpBaseOfDll), m.SizeOfImage)) return static_cast<uint8_t*>(m.lpBaseOfDll);
+    }
+    return nullptr;
+}
+
 VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
     if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer || d->SizeOfImage < (64u << 20)) return;  // 1: loaded
     size_t len = d->BaseDllName->Length / sizeof(wchar_t);
@@ -1477,16 +1498,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     if (GetFileAttributesW(g_looseRoot.c_str()) & FILE_ATTRIBUTE_DIRECTORY && GetFileAttributesW(g_looseRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
         findLoose(false), findStream();
     otherLoaders();
-    // A PC build: the title is this process's own exe, mapped and bound before any mod loads (an ASI loader's
-    // proxy DLL loads this one before the entry point runs). shortcut: untested until a PC build exists.
-    auto exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    auto exeNt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(exe)->e_lfanew);
-    if (namesGamePdb(exe, exeNt->OptionalHeader.SizeOfImage) && !g_done.exchange(true)) {
-        logf(L"the game is this process's own executable (a PC build)");
-        install(exe, true);
+    // shortcut: a PC build is untested until there is one
+    uint8_t* game = mappedGame();
+    if (game && !g_done.exchange(true)) {
+        logf(game == reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) ? L"the game is this process's own executable (a PC build)"
+                                                                           : L"the game was mapped before the mods were loaded");
+        install(game, true);
         return TRUE;
     }
-    // The layers load mods before they map the title image
+    // The other layers load mods before they map the title image
     auto reg = reinterpret_cast<Register>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
     PVOID cookie = nullptr;
     LONG s = reg ? reg(0, onDll, nullptr, &cookie) : -1;

@@ -264,12 +264,81 @@ static int checkTwice(const std::wstring& dir) {
     return ok ? 0 : 1;
 }
 
+// What a layer's other threads do while the mods load: files, the heap, reads.
+static volatile LONG g_stop = 0, g_rounds = 0;
+static DWORD WINAPI busy(void* path) {
+    while (!g_stop) {
+        first(CreateFileW(static_cast<const wchar_t*>(path), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        InterlockedIncrement(&g_rounds);
+    }
+    return 0;
+}
+
+// harness.exe --mapped <folder with vicerpf_mods.dll and mapped-first-test.dll> <folder>\game\title.exe: a layer that maps
+// the title and binds its imports before it loads the mods. The image's name says nothing, and its entry point and import
+// directory are cleared in memory, so the loader has to know it by its .pdb's name and read the import slots from the .exe
+// on the command line. Other threads run while the loader hooks. The rebuilt and the loose file have to be read, and an
+// image that is mapped later must not be hooked as well.
+static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
+    const std::wstring added = L"added" + sep + L"new.rpf", g = L"G:" + sep, own = dir + sep + L"game" + sep + L"other.rpf";
+    const std::wstring loose = dir + sep + L"loose" + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt";
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"rpf" + sep + added, "ADDED");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    put(own, "OTHER");
+    put(loose, "LOOSE-A");
+    const std::wstring image = dir + sep + L"mapped-first-test.dll";
+    if (!CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to %S\n", exe); return 1; }
+    SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
+    HMODULE game = LoadLibraryW(image.c_str());
+    if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
+    auto base = reinterpret_cast<unsigned char*>(game);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    DWORD was = 0;
+    if (!VirtualProtect(nt, sizeof *nt, PAGE_READWRITE, &was)) { printf("FAIL: could not change the stand-in's headers\n"); return 1; }
+    nt->OptionalHeader.AddressOfEntryPoint = 0;
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = {};
+    VirtualProtect(nt, sizeof *nt, was, &was);
+    HANDLE threads[4];
+    for (HANDLE& t : threads) t = CreateThread(nullptr, 0, busy, const_cast<wchar_t*>(own.c_str()), 0, nullptr);
+    while (g_rounds < 100) Sleep(1);
+    const bool loaded = LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str()) != nullptr;
+    const LONG then = g_rounds;
+    for (int i = 0; i < 100 && g_rounds < then + 100; i++) Sleep(50);  // the threads go on after the hooks
+    const bool goOn = g_rounds >= then + 100;
+    g_stop = 1;
+    WaitForMultipleObjects(4, threads, TRUE, 5000);
+    if (!loaded) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
+    const bool later = LoadLibraryW((dir + sep + L"larp-image-test.dll").c_str()) != nullptr;
+    using Open = HANDLE (*)(const wchar_t*);
+    auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
+    const std::string a = first(open((g + L"common.rpf").c_str())), b = first(open((g + L"other.rpf").c_str())), n = first(open((g + added).c_str()));
+    std::string wrong;
+    auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
+    sameAttributes(ask, g + added, dir + sep + L"rpf" + sep + added, true, wrong);
+    sameAttributes(ask, g + L"other.rpf", own, true, wrong);
+    char lv[16] = "", lm[16] = "";
+    auto readV = reinterpret_cast<void (*)(const char*, bool, char*)>(GetProcAddress(game, "readVirtual"));
+    readV("common:/data/version.txt", true, lv);
+    readV("common:/data/missing.txt", true, lm);
+    DeleteFileW(loose.c_str());
+    const std::wstring log = dir + sep + L"vicerpf_mods.log";
+    const int images = logLines(log, "game image at "), said = logLines(log, "the game was mapped before the mods were loaded");
+    const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty() && strcmp(lv, "LOOSE-A") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
+                    later && goOn && images == 1 && said == 1;
+    printf("%s: with the title mapped before the loader, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s, "
+           "a loose file read %s, one no mod has %s, images hooked %d, the other threads %s\n",
+           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, images, goOn ? "went on" : "STOPPED");
+    return ok ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
+    if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");

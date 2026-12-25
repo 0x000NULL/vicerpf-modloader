@@ -20,6 +20,7 @@ jobs:
           cmake --build build --config Release
       - name: harness (each layer's image name, relative and full paths)
         shell: pwsh
+        timeout-minutes: 15
         run: |
           $d = "$PWD\build\Release"
           foreach ($img in 'victory', 'larp', 'darner') {
@@ -36,3 +37,5 @@ jobs:
           & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
           # two loader copies in one mods folder: the second stands down
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
+          # the title mapped and bound before the loader is loaded, with other threads running
+          & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }

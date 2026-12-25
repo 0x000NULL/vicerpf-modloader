@@ -237,8 +237,12 @@ darner and larp, and the forks of each, do the same thing. They map a copy of th
 import directory cleared, as `darner-image-*.dll` and `larp-image-*.dll`. They load the mods first, bind the original
 import slots, and call the entry point themselves. larp's DirectStorage `OpenFile` calls its own `CreateFileW`, which
 is the one the title imports. A layer that renames the copy is still found. The loader also knows the title by its
-CodeView record, `game_<platform>_master.pdb`. On a PC build the title is the process's own exe and is bound before
-any mod loads, so it hooks right away. That hasn't been tried, since there's no PC build.
+CodeView record, `game_<platform>_master.pdb`.
+
+The title can also be mapped and bound before the loader is loaded. So the loader first goes through the modules that
+are in the process already. If one of them has that record, it hooks right away and doesn't wait for a new one. The
+harness checks this with a stand-in: `harness.exe --mapped`. A PC build would work the same way, with the title as the
+process's own exe. That hasn't been tried, since there's no PC build.
 
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
 a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The

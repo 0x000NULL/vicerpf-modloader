@@ -45,4 +45,12 @@ else()
 endif()
 set_target_properties(fakegame_vodka PROPERTIES OUTPUT_NAME "larp-image-vodka")
 target_link_libraries(fakegame_vodka PRIVATE fakevodka)  # before kernel32.lib, so CreateFileW is fakevodka's
+# a layer that maps the title and binds its imports before it loads the mods: the loader knows the image by the name of
+# its .pdb alone (harness.exe --mapped <folder> <folder>/game/title.exe). Its CreateFileW is the layer's own, as above.
+if(MSVC)
+  add_library(fakegame_mapped SHARED test/fakegame.cpp test/entry.asm)
+  target_link_options(fakegame_mapped PRIVATE /ENTRY:fakeStart /DEBUG /INCREMENTAL:NO /PDBALTPATH:game_harness_master.pdb)
+  set_target_properties(fakegame_mapped PROPERTIES OUTPUT_NAME "mapped-first-test")
+  target_link_libraries(fakegame_mapped PRIVATE fakevodka)
+endif()
 add_executable(harness test/harness.cpp)
