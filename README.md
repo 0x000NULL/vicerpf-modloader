@@ -230,7 +230,7 @@ The log says `ready` for each patch taken and `used` for its first 20 reads. Wha
 - With an overlapped read that has no event, another thread waiting on the file handle itself can wake just before the new
   bytes are in. The thread that made the read, events, callbacks and completion ports are told only after.
 - Reads through a file mapping aren't seen.
-- A handle opened for writing reads the game's bytes.
+- A handle that can write reads the game's bytes.
 
 An asynchronous (overlapped) read that touches a patch is made without the game's event, callback or completion port, and
 waited for. The new bytes go in, and then the game is told in the way it asked for. Other reads aren't held up.
@@ -455,7 +455,8 @@ DLL named `victory-image-test.dll`. What it checks:
   A read whose file is closed meanwhile has to be told of too. Duplicated handles have to read the new bytes, and another
   file that gets a closed handle's value has to keep its own bytes and write time. A handle has to have the other write time
   and the new bytes, or neither: also one the loader didn't see opened, one that can write, and one more than it can follow.
-  Handles closed by `NtClose` have to make room for others
+  Handles closed by `NtClose` have to make room for others. Threads that read one opening from its own position have to
+  get each part of the file once, with the new bytes in their place
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

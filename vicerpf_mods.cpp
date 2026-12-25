@@ -434,6 +434,7 @@ PostPort g_postPort = nullptr;
 // FILE_INFORMATION_CLASS, which winternl.h has only in part
 enum : ULONG { kFileBasic = 4, kFileStandard = 5, kFileInternal = 6, kFileAccess = 8, kFileMode = 16, kFileAll = 18, kFileCompletion = 30, kFileNetworkOpen = 34, kFileReplaceCompletion = 61 };
 const LONG kPending = static_cast<LONG>(STATUS_PENDING);
+const LONG kNoMemory = static_cast<LONG>(0xC0000017);        // STATUS_NO_MEMORY
 const LONG kBufferOverflow = static_cast<LONG>(0x80000005);  // STATUS_BUFFER_OVERFLOW
 
 uint64_t fnv1a(const void* data, size_t n, uint64_t h = 0xCBF29CE484222325ull) {
@@ -495,10 +496,17 @@ void forgetPatched(HANDLE h) {
     if (PatchHandle* p = findPatchHandle(h)) freePatchHandle(*p);
 }
 
+// Whether H was given the right to write, whatever it was asked for by (MAXIMUM_ALLOWED too). Yes when it can't be told.
+bool canWrite(HANDLE h) {
+    IO_STATUS_BLOCK iosb{};
+    ACCESS_MASK access = 0;
+    return g_query(h, &iosb, &access, sizeof access, kFileAccess) < 0 || access & (FILE_WRITE_DATA | FILE_APPEND_DATA);
+}
+
 // ORIG: the handle H is a duplicate of, or null when H is a new opening of F. PORTKNOWN: H was seen from its opening on.
-// False when H can't be followed.
+// False when H can't be followed, or can write: what is read through it may be written back, so it reads the game's bytes.
 bool rememberPatched(HANDLE h, PatchedFile* f, HANDLE orig = nullptr, bool portKnown = true) {
-    if (!f || !h || h == INVALID_HANDLE_VALUE) return false;
+    if (!f || !h || h == INVALID_HANDLE_VALUE || !g_patching.load() || canWrite(h)) return false;
     {
         std::lock_guard<std::mutex> lock(g_lock);
         if (PatchHandle* old = findPatchHandle(h)) freePatchHandle(*old);  // the value of a handle that was closed unseen
@@ -603,6 +611,20 @@ LONG NTAPI hkQuery(HANDLE h, void* iosb, void* info, ULONG len, ULONG cls) {
     return status;
 }
 
+// Held from asking for the position of H's opening until a read from there has moved it: two threads reading one after the
+// other would both be given the first one's patches otherwise. The same lock for a handle and its duplicates.
+std::unique_lock<std::mutex> holdPosition(HANDLE h) {
+    static std::mutex positions[64];
+    int opening = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        const PatchHandle* known = findPatchHandle(h);
+        if (!known) return {};
+        opening = known->opening;
+    }
+    return std::unique_lock<std::mutex>(positions[static_cast<unsigned>(opening) % 64]);
+}
+
 // Where a read of H starts. AT negative (FILE_USE_FILE_POINTER_POSITION) or null: the file's own position.
 uint64_t readOffset(HANDLE h, const LARGE_INTEGER* at) {
     if (at && at->QuadPart >= 0) return static_cast<uint64_t>(at->QuadPart);
@@ -663,9 +685,14 @@ LONG patchedRead(PatchedFile& f, uint64_t off, HANDLE h, HANDLE ev, void* apc, v
             closeOwn(port);
             port = nullptr;
             again = discarded(n);
-            if (!again) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);  // no memory: better the game's own bytes than a read it never hears of
+            // refused, not read without the patches: a layer would keep the game's bytes under the other write time
+            if (!again) return kNoMemory;
         }
     }
+    // from where the patches are put, also when the game moves the file's own position in between
+    LARGE_INTEGER from{};
+    from.QuadPart = static_cast<LONGLONG>(off);
+    if (sync) at = &from;
     // with no event of the game's, Windows signals the file itself, so ours has to do without one too
     HANDLE done = !sync && ev ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
     volatile LONG& state = mine.Status;
@@ -728,6 +755,8 @@ LONG NTAPI hkRead(HANDLE h, HANDLE ev, void* apc, void* ctx, void* iosb, PVOID b
     const PatchHandle* known = findPatchHandle(h);
     PatchedFile* f = known ? known->file.load() : nullptr;
     if (!f || !iosb || !buf) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
+    std::unique_lock<std::mutex> position;
+    if (!at || at->QuadPart < 0) position = holdPosition(h);
     const uint64_t off = readOffset(h, at);
     if (!f->touched(off, n)) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
     if (patchedFileOf(h) != f) {

@@ -15,6 +15,7 @@
 // With the third argument the harness copies the stand-in there as the original executable (the loader takes it
 // from this process's command line) and also opens the files by their full paths, as Larp and VODKA do.
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <vector>
 
 static const std::wstring sep(1, static_cast<wchar_t>(0x5C));
 
@@ -603,6 +605,17 @@ static int unseenHandles(const std::string& stock, const std::string& want, uint
     h = openUnseen(L"async.rpf", GENERIC_READ | GENERIC_WRITE, 0);
     check(writeTime(h) == real && readsPatched(h, stock), "write");
     CloseHandle(h);
+    // the same for one the loader saw opened or reopened, whatever the right to write was asked for by
+    for (DWORD access : {DWORD{FILE_GENERIC_READ | FILE_WRITE_DATA}, DWORD{FILE_GENERIC_READ | FILE_APPEND_DATA}, DWORD{MAXIMUM_ALLOWED}}) {
+        const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;  // MAXIMUM_ALLOWED gives the right to delete too
+        h = CreateFileW(L"async.rpf", access, share, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(readsPatched(h, stock) && writeTime(h) == real, "write-right");
+        again = ReOpenFile(h, access, share, 0);
+        check(again != INVALID_HANDLE_VALUE, "reopen-failed");
+        check(readsPatched(again, stock) && writeTime(again) == real, "reopen-write-right");
+        CloseHandle(again);
+        CloseHandle(h);
+    }
 
     char* buf = static_cast<char*>(VirtualAlloc(nullptr, 65536, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     for (DWORD cache : {DWORD{0}, DWORD{FILE_FLAG_NO_BUFFERING}})
@@ -630,6 +643,37 @@ static int unseenHandles(const std::string& stock, const std::string& want, uint
                     if (bad > 5) return bad;
                 }
     VirtualFree(buf, 0, MEM_RELEASE);
+    return bad;
+}
+
+// Threads that read one opening from its own position, half of them through a duplicate: each part of the file comes once,
+// with the patches where they belong. Gives how many rounds went wrong.
+static int sharedPosition(Open open, const std::string& want) {
+    const size_t part = 128;
+    std::vector<std::string> parts;
+    for (size_t i = 0; i < want.size(); i += part) parts.push_back(want.substr(i, part));
+    std::sort(parts.begin(), parts.end());
+    int bad = 0;
+    for (int round = 0; round < 100; round++) {
+        HANDLE h = open(L"async.rpf"), second = nullptr;
+        DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &second, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        std::vector<std::string> got[4], all;
+        std::vector<std::thread> threads;
+        std::atomic<bool> go{false};
+        for (int t = 0; t < 4; t++)
+            threads.emplace_back([&, t] {
+                while (!go) {}
+                char buf[part];
+                for (DWORD n = 0; ReadFile(t % 2 ? second : h, buf, sizeof buf, &n, nullptr) && n;) got[t].emplace_back(buf, n);
+            });
+        go = true;
+        for (auto& t : threads) t.join();
+        for (auto& g : got) all.insert(all.end(), g.begin(), g.end());
+        std::sort(all.begin(), all.end());
+        bad += all != parts;
+        CloseHandle(second);
+        CloseHandle(h);
+    }
     return bad;
 }
 
@@ -746,7 +790,7 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     CloseHandle(plain);  // it is not shared for writing
     std::string failedUnseen;
     const int badUnseen = asyncTold == asyncReal ? 1 : unseenHandles(async, asyncWant, asyncTold, asyncReal, &failedUnseen);
-    const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal);
+    const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal), badShared = sharedPosition(open, asyncWant);
     const bool timeOk = told && told < real && (real - told) % 10000000 == 0 && writing == real && otherTold == otherReal;
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
     const bool logOk = logLines(log, ".bin: ready, ") == 3 && logLines(log, "c_overlap.bin: not used: another patch") == 1 &&
@@ -754,9 +798,9 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
                        logLines(log, "later.bin: not used: it is not a patch") == 1 && logLines(log, "a.bin: used, ") == 20;
     for (const wchar_t* f : {L"big.rpf\\a.bin", L"big.rpf\\b.bin", L"async.rpf\\d.bin",
                              L"big.rpf\\c_overlap.bin", L"other.rpf\\wrong.bin", L"other.rpf\\later.bin", L"other.rpf\\nopatch.bin"}) DeleteFileW((at + f).c_str());
-    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && seq == want && other == stock && disk == stock && logOk && timeOk;
-    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles; sequential %s, "
-           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull,
+    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && !badShared && seq == want && other == stock && disk == stock && logOk && timeOk;
+    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles, %d by threads at one position; sequential %s, "
+           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull, badShared,
            seq.c_str(), other.c_str(), disk.c_str(), timeOk ? "another one" : "WRONG", logOk ? "right" : "WRONG");
     return ok ? 0 : 1;
 }

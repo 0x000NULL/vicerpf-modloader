@@ -53,6 +53,8 @@ def write_patch(game, offset, new, out):
     old = read_at(game, offset, len(new))
     if old == new:
         raise Stop(f"{game.name} already has these bytes at 0x{offset:X}")
+    if out.exists() and out.samefile(game):
+        raise Stop(f"{out} is the game's file itself: the .bin needs a name of its own")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(HEADER.pack(MAGIC, offset, size, len(new), 0, fnv1a(old)) + new)
     return f"{out}: {len(new)} bytes at 0x{offset:X}"
@@ -179,6 +181,12 @@ def selftest():
         expect("a good patch", check(game, t / "one.bin") is None)
         stops("a range past the end", patch_range, game, 8, b"xyz", t / "no.bin")
         stops("a range without a change", patch_range, game, 0, b"012", t / "no.bin")
+        # the game's file as the .bin, by its own name or another one
+        (t / "link.rpf").hardlink_to(game)
+        for name in ("game.rpf", "link.rpf"):
+            stops("the game's file as the .bin", patch_range, game, 4, b"xyz", t / name)
+            expect("the game's file is left as it is", game.read_bytes() == b"0123456789")
+        (t / "link.rpf").unlink()
         # differences at the start, the end, over a read's edge, close together and apart
         old = bytes(i * 7 % 251 for i in range(2 * STEP + 5000))
         now = bytearray(old)
