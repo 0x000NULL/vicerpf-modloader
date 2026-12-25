@@ -611,6 +611,13 @@ LONG NTAPI hkQuery(HANDLE h, void* iosb, void* info, ULONG len, ULONG cls) {
     return status;
 }
 
+// Whether H is read one read at a time, from the file's own position when the reader gives none.
+bool isSync(HANDLE h) {
+    IO_STATUS_BLOCK iosb{};
+    ULONG mode = 0;
+    return g_query(h, &iosb, &mode, sizeof mode, kFileMode) >= 0 && (mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+}
+
 // Held from asking for the position of H's opening until a read from there has moved it: two threads reading one after the
 // other would both be given the first one's patches otherwise. The same lock for a handle and its duplicates.
 std::unique_lock<std::mutex> holdPosition(HANDLE h) {
@@ -666,9 +673,8 @@ void* discarded(ULONG n) {
 // port we don't have, Windows has to tell the game: once the patched bytes are in, the same read is made again as the game
 // asked for it, only into memory nobody looks at.
 LONG patchedRead(PatchedFile& f, uint64_t off, HANDLE h, HANDLE ev, void* apc, void* ctx, IO_STATUS_BLOCK* iosb, void* buf, ULONG n, PLARGE_INTEGER at, PULONG key) {
-    IO_STATUS_BLOCK asked{}, mine{};
-    ULONG mode = 0;
-    const bool sync = g_query(h, &asked, &mode, sizeof mode, kFileMode) >= 0 && (mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+    IO_STATUS_BLOCK mine{};
+    const bool sync = isSync(h);
     HANDLE port = nullptr;
     void* portKey = nullptr;
     void* again = nullptr;
@@ -689,10 +695,6 @@ LONG patchedRead(PatchedFile& f, uint64_t off, HANDLE h, HANDLE ev, void* apc, v
             if (!again) return kNoMemory;
         }
     }
-    // from where the patches are put, also when the game moves the file's own position in between
-    LARGE_INTEGER from{};
-    from.QuadPart = static_cast<LONGLONG>(off);
-    if (sync) at = &from;
     // with no event of the game's, Windows signals the file itself, so ours has to do without one too
     HANDLE done = !sync && ev ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
     volatile LONG& state = mine.Status;
@@ -756,8 +758,12 @@ LONG NTAPI hkRead(HANDLE h, HANDLE ev, void* apc, void* ctx, void* iosb, PVOID b
     PatchedFile* f = known ? known->file.load() : nullptr;
     if (!f || !iosb || !buf) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
     std::unique_lock<std::mutex> position;
-    if (!at || at->QuadPart < 0) position = holdPosition(h);
+    const bool atPosition = !at || at->QuadPart < 0;
+    if (atPosition) position = holdPosition(h);
     const uint64_t off = readOffset(h, at);
+    LARGE_INTEGER from{};
+    from.QuadPart = static_cast<LONGLONG>(off);
+    if (atPosition && isSync(h)) at = &from;  // read where we looked for patches, also when the game moves the position meanwhile
     if (!f->touched(off, n)) return g_read(h, ev, apc, ctx, iosb, buf, n, at, key);
     if (patchedFileOf(h) != f) {
         forgetPatched(h);

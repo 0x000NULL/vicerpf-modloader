@@ -682,6 +682,47 @@ static int sharedPosition(Open open, const std::string& want) {
     return bad;
 }
 
+// One thread reads an opening from its own position while another moves that in and out of the patch, through the same handle
+// or a duplicate, by seeking or by reads at an offset: what is read has to be a part of the patched file, wherever it is
+// from. Gives how many reads weren't.
+static int movedPosition(Open open, const std::string& want) {
+    static constexpr DWORD part = 128;
+    std::vector<std::string> parts;
+    for (size_t i = 0; i < want.size(); i += part) parts.push_back(want.substr(i, part));
+    std::sort(parts.begin(), parts.end());
+    int bad = 0;
+    for (bool seek : {false, true})
+        for (bool duplicate : {false, true}) {
+            HANDLE h = open(L"async.rpf"), second = nullptr;
+            DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &second, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            HANDLE by = duplicate ? second : h;
+            std::atomic<bool> stop{false};
+            std::thread mover([&] {
+                char buf[part];
+                for (DWORD to = 0; !stop; to = to ? 0 : 4992) {  // just before the patch's first part, and the file's start
+                    LARGE_INTEGER at{};
+                    at.QuadPart = to;
+                    OVERLAPPED ov{};
+                    ov.Offset = to ? to - part : 0;
+                    DWORD n = 0;
+                    if (seek) SetFilePointerEx(by, at, nullptr, FILE_BEGIN);
+                    else ReadFile(by, buf, part, &n, &ov);
+                }
+            });
+            for (int i = 0; i < 20000; i++) {
+                char buf[part];
+                DWORD n = 0;
+                if (!ReadFile(h, buf, part, &n, nullptr)) bad++;
+                else if (n) bad += !std::binary_search(parts.begin(), parts.end(), std::string(buf, n));
+            }
+            stop = true;
+            mover.join();
+            CloseHandle(second);
+            CloseHandle(h);
+        }
+    return bad;
+}
+
 // The loader follows 4,096 handles. One more reads the game's bytes and has the real write time, and NtClose makes room again.
 static int fullTable(Open open, const std::string& stock, const std::string& want, uint64_t shifted, uint64_t real) {
     auto ntClose = reinterpret_cast<NtCloseFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtClose"));
@@ -795,7 +836,7 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     CloseHandle(plain);  // it is not shared for writing
     std::string failedUnseen;
     const int badUnseen = asyncTold == asyncReal ? 1 : unseenHandles(async, asyncWant, asyncTold, asyncReal, &failedUnseen);
-    const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal), badShared = sharedPosition(open, asyncWant);
+    const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal), badShared = sharedPosition(open, asyncWant), badMoved = movedPosition(open, asyncWant);
     const bool timeOk = told && told < real && (real - told) % 10000000 == 0 && writing == real && otherTold == otherReal;
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
     const bool logOk = logLines(log, ".bin: ready, ") == 3 && logLines(log, "c_overlap.bin: not used: another patch") == 1 &&
@@ -803,9 +844,9 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
                        logLines(log, "later.bin: not used: it is not a patch") == 1 && logLines(log, "a.bin: used, ") == 20;
     for (const wchar_t* f : {L"big.rpf\\a.bin", L"big.rpf\\b.bin", L"async.rpf\\d.bin",
                              L"big.rpf\\c_overlap.bin", L"other.rpf\\wrong.bin", L"other.rpf\\later.bin", L"other.rpf\\nopatch.bin"}) DeleteFileW((at + f).c_str());
-    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && !badShared && seq == want && other == stock && disk == stock && logOk && timeOk;
-    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles, %d by threads at one position; sequential %s, "
-           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull, badShared,
+    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && !badShared && !badMoved && seq == want && other == stock && disk == stock && logOk && timeOk;
+    printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles, %d by threads at one position, %d while it is moved; sequential %s, "
+           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull, badShared, badMoved,
            seq.c_str(), other.c_str(), disk.c_str(), timeOk ? "another one" : "WRONG", logOk ? "right" : "WRONG");
     return ok ? 0 : 1;
 }

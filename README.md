@@ -458,7 +458,8 @@ DLL named `victory-image-test.dll`. What it checks:
   file that gets a closed handle's value has to keep its own bytes and write time. A handle has to have the other write time
   and the new bytes, or neither: also one the loader didn't see opened, one that can write, and one more than it can follow.
   Handles closed by `NtClose` have to make room for others. Threads that read one opening from its own position have to
-  get each part of the file once, with the new bytes in their place
+  get each part of the file once, with the new bytes in their place, and never the game's bytes of a patched range when
+  another thread moves that position
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The
