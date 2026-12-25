@@ -457,6 +457,11 @@ static bool toldByPool(HANDLE h, char* buf, const std::string& want, DWORD off, 
     const bool ok = started(ReadFile(h, buf, n, nullptr, &ov));
     if (!ok) CancelThreadpoolIo(io);
     for (int i = 0; ok && i < 5000 && !read.done; i++) Sleep(1);
+    if (ok && !read.done) {  // the wait below would never end, and READ can't go while the callback may still come
+        printf("FAIL: patched ranges: the thread pool wasn't told of a read (0x%lX +0x%lX) in 5 seconds\n", off, n);
+        fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
     WaitForThreadpoolIoCallbacks(io, FALSE);
     CloseThreadpoolIo(io);
     CloseHandle(h);

@@ -136,11 +136,11 @@ def patch_range(game, offset, new, out, room=None):
 
 def check(game, file):
     """None when the loader would take FILE for GAME, or why not."""
-    raw = file.read_bytes()
-    if len(raw) <= HEADER.size or raw[:8] != MAGIC:
+    raw, whole = read_at(file, 0, HEADER.size), file.stat().st_size  # the header only: FILE may be anything, of any size
+    if whole <= HEADER.size or raw[:8] != MAGIC:
         return "it is not a patch file"
-    _, offset, size, length, zero, stock = HEADER.unpack_from(raw)
-    if zero or length != len(raw) - HEADER.size or length > MOST:
+    _, offset, size, length, zero, stock = HEADER.unpack(raw)
+    if zero or length != whole - HEADER.size or length > MOST:
         return "its header is wrong"
     if size != game.stat().st_size:
         return f"it is made for a file of {size} bytes, and this one has {game.stat().st_size}"
@@ -181,6 +181,10 @@ def selftest():
         expect("a good patch", check(game, t / "one.bin") is None)
         stops("a range past the end", patch_range, game, 8, b"xyz", t / "no.bin")
         stops("a range without a change", patch_range, game, 0, b"012", t / "no.bin")
+        good = (t / "one.bin").read_bytes()
+        for what, raw in (("a header alone", good[:HEADER.size]), ("a cut header", good[:20]), ("a cut patch", good[:-1]), ("a patch with more after it", good + b"!")):
+            (t / "bad.bin").write_bytes(raw)
+            expect(what, check(game, t / "bad.bin") is not None)
         # the game's file as the .bin, by its own name or another one
         (t / "link.rpf").hardlink_to(game)
         for name in ("game.rpf", "link.rpf"):

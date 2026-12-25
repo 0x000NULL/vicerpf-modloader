@@ -231,6 +231,8 @@ The log says `ready` for each patch taken and `used` for its first 20 reads. Wha
   bytes are in. The thread that made the read, events, callbacks and completion ports are told only after.
 - Reads through a file mapping aren't seen.
 - A handle that can write reads the game's bytes.
+- `CancelIoEx` for one overlapped read doesn't find a read that touches a patch: that read finishes as if the cancel came
+  too late.
 
 An asynchronous (overlapped) read that touches a patch is made without the game's event, callback or completion port, and
 waited for. The new bytes go in, and then the game is told in the way it asked for. Other reads aren't held up.
