@@ -5,13 +5,15 @@ to the game install.
 
 Layers it has run under in the game (Xbox 1.0.2.1):
 
-- larp: last on 2026-12-23 (the loader of v0.2.6, new cars from loose files and a pack of their own, also after a save
-  was loaded). Before that 2026-12-21 (v0.2.5, a loose streamed model registered), 2026-12-20 (the header
-  guard of v0.2.4, three rebuilt models read; the entry point left as it is) and 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
+- larp: last on 2026-12-25 (the loader of v0.2.7, one loose file read). Before that 2026-12-23 (v0.2.6, new cars from
+  loose files and a pack of their own, also after a save was loaded), 2026-12-21 (v0.2.5, a loose streamed model
+  registered), 2026-12-20 (the header guard of v0.2.4, three rebuilt models read; the entry point left as it is) and 2026-12-19 (v0.2.2, vicerpf 0.7.0's release check: a mod installed from a zip, its three changed
   models read, no failed reads).
 - VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
 - VODKA: 2026-12-21 (0.8.1, the loader of v0.2.5, a loose streamed model registered; v0.2.4 crashed on the same file).
   Before that 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
+- Coroq: 2026-12-25 (Coroq 1.5.1, the loader of v0.2.7, one loose file read, alone and together with ViceHook). Rebuilt
+  archives, packs of their own and GTA V mods haven't been tried there. v0.2.6 and older can't find the game on Coroq.
 
 darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
 the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
@@ -47,6 +49,12 @@ You can also copy `vicerpf_mods.dll` from a
 | larp | `%LOCALAPPDATA%\larp\mods` |
 | darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set that |
 | VODKA | `mods` next to `vodka.exe` |
+| Coroq | `%LOCALAPPDATA%\Coroq\mods` (v0.2.7 or newer) |
+
+Coroq needs v0.2.7, and vicerpf 0.14.0 still downloads v0.2.6. So for Coroq, get the DLL by hand. In Coroq, open the
+game's Mods tab and add it with "Add a mod...". If you copy it into the folder instead, turn it on in that tab, because
+Coroq leaves a new file off. This step comes from Coroq's own guide, we haven't tried it. Your loose files go in
+`%LOCALAPPDATA%\Coroq\mods\loose\<mod>`. Only a loose file has been tried there.
 
 To try your own files:
 
@@ -240,9 +248,10 @@ is the one the title imports. A layer that renames the copy is still found. The 
 CodeView record, `game_<platform>_master.pdb`.
 
 The title can also be mapped and bound before the loader is loaded. So the loader first goes through the modules that
-are in the process already. If one of them has that record, it hooks right away and doesn't wait for a new one. The
-harness checks this with a stand-in: `harness.exe --mapped`. A PC build would work the same way, with the title as the
-process's own exe. That hasn't been tried, since there's no PC build.
+are in the process already. If one of them has that record, it hooks right away and doesn't wait for a new one. Coroq
+needs this, because it maps the title before it loads the mods. The harness checks this with a stand-in: `harness.exe
+--mapped`. A PC build would work the same way, with the title as the process's own exe. That hasn't been tried, since
+there's no PC build.
 
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
 a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The
@@ -286,7 +295,8 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last three under larp.
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next four under larp, and
+the last one is under Coroq.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
 - 2026-12-02: two launches crashed on resources written by the old writer (vicerpf up to 0.2.1). A later launch that
@@ -311,6 +321,14 @@ All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the last 
   car list. With v0.2.5 the same files left it out. New cars spawned and drove, also after a copied save was loaded with
   the loose files in place. Props from two archives the game folder doesn't have drew with an earlier build of it
   (02bcb47).
+- 2026-12-25, under larp: the loader of fce91c7 (v0.2.7's code), one start. One loose file, the game's `water.zmt`
+  with one height changed from 28.691 to 35.691. The game had the changed height.
+- 2026-12-25, under Coroq 1.5.1, built from its source: the same loader and the same loose file. There were three starts:
+  without the loader, with the loader alone, and with the loader and ViceHook. With the loader the game opened the loose
+  file and had the changed height, both times. It closed normally each time. The loader and the `loose` folder were in
+  `%LOCALAPPDATA%\Coroq\mods`. We started Coroq directly and named the DLL in its `COROQ_MODS` setting, and Coroq loaded it
+  as a normal mod. So its own launcher and its Mods tab haven't been tried. Rebuilt archives, packs of their own and GTA V
+  mods haven't been tried on it either.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
