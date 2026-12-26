@@ -11,7 +11,8 @@
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
 // through too), and the GetFileAttributesW and GetFileAttributesExW it calls before it opens an archive.
-// A title that is mapped and bound already when this DLL is loaded is hooked right away (mappedGame).
+// A title that is mapped and bound already when this DLL is loaded is hooked right away (mappedGame), and Windows' own
+// CreateFileW with it when there are rebuilt files, for a layer whose DirectStorage opens the archives itself.
 // Log: vicerpf_mods.log beside the DLL, with every .rpf and .ttpf the game opens, and (the
 // first 200,000) reads of the rebuilt files: their offsets show which entries the game used.
 #include <windows.h>
@@ -453,6 +454,22 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
     HANDLE h = onG && g_realCreateW ? g_realCreateW(onG, access, modShare, sa, disp, flags, tmpl)
                                     : g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
     if (fallBack(h, mod, path)) return g_createW(path, access, share, sa, disp, flags, tmpl);
+    remember(h, mod);
+    return h;
+}
+
+// larp-more-better's DirectStorage opens the archives itself, through Windows' own CreateFileW and not the one the title
+// imports. With the title's hook alone it read the original archive at the rebuilt one's offsets. So for a layer that maps
+// the title before it loads the mods, Windows' CreateFileW is hooked too. Every CreateFileW in the process ends there,
+// the title's and this loader's own as well, so only the ones sent to a rebuilt file are logged.
+bool g_mappedFirst = false;
+CreateW g_windowsCreateW = nullptr;
+HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    const wchar_t* mod = path && !(access & (GENERIC_WRITE | GENERIC_ALL)) ? listedMod(belowGame(path)) : nullptr;
+    if (!mod) return g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
+    logf(L"open (Windows) %s\n  -> %s", path, mod);
+    HANDLE h = g_windowsCreateW(mod, access, share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, disp, flags, tmpl);
+    if (fallBack(h, mod, path)) return g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
     remember(h, mod);
     return h;
 }
@@ -1277,6 +1294,8 @@ void hookFiles() {
         hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
+        void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
+        if (g_mappedFirst && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
     }
 }
 
@@ -1501,8 +1520,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     // shortcut: a PC build is untested until there is one
     uint8_t* game = mappedGame();
     if (game && !g_done.exchange(true)) {
-        logf(game == reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) ? L"the game is this process's own executable (a PC build)"
-                                                                           : L"the game was mapped before the mods were loaded");
+        g_mappedFirst = game != reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+        logf(g_mappedFirst ? L"the game was mapped before the mods were loaded" : L"the game is this process's own executable (a PC build)");
         install(game, true);
         return TRUE;
     }

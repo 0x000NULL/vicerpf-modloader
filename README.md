@@ -14,6 +14,8 @@ Layers it has run under in the game (Xbox 1.0.2.1):
   Before that 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
 - Coroq: 2026-12-25 (Coroq 1.5.1, the loader of v0.2.7, one loose file read, alone and together with ViceHook). Rebuilt
   archives, packs of their own and GTA V mods haven't been tried there. v0.2.6 and older can't find the game on Coroq.
+- larp-more-better: 2026-12-25 (0.8.1, a rebuilt `data.rpf` and two loose archives read, no failed reads). v0.2.7 reads
+  loose archives there, but a rebuilt one stops the title before its start screen.
 
 darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
 the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
@@ -50,6 +52,7 @@ You can also copy `vicerpf_mods.dll` from a
 | darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set that |
 | VODKA | `mods` next to `vodka.exe` |
 | Coroq | `%LOCALAPPDATA%\Coroq\mods` (v0.2.7 or newer) |
+| larp-more-better | `mods` next to its `bin` folder (newer than v0.2.7 for rebuilt archives) |
 
 Coroq needs v0.2.7, and vicerpf 0.14.0 still downloads v0.2.6. So for Coroq, get the DLL by hand. In Coroq, open the
 game's Mods tab and add it with "Add a mod...". If you copy it into the folder instead, turn it on in that tab, because
@@ -253,6 +256,12 @@ needs this, because it maps the title before it loads the mods. The harness chec
 --mapped`. A PC build would work the same way, with the title as the process's own exe. That hasn't been tried, since
 there's no PC build.
 
+larp-more-better maps the title first too, and its DirectStorage opens the archives itself, through Windows'
+`CreateFileW` and not the one the title imports. With the title's hook alone it read the original archive at the
+rebuilt one's offsets: a zlib chunk failed and the title stopped on an assertion. So for a layer that maps the title
+first, Windows' `CreateFileW` (kernelbase) is hooked too when there are rebuilt files, and it redirects the same paths.
+The log names these opens `open (Windows)`. `harness.exe --mapped` checks this too.
+
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
 a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The
 loader hooks that start-up and leaves the 14 bytes at the entry point as they are. Other loaders check those bytes
@@ -295,8 +304,8 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next four under larp, and
-the last one is under Coroq.
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next four under larp, then
+one under Coroq and one under larp-more-better.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
 - 2026-12-02: two launches crashed on resources written by the old writer (vicerpf up to 0.2.1). A later launch that
@@ -329,6 +338,11 @@ the last one is under Coroq.
   `%LOCALAPPDATA%\Coroq\mods`. We started Coroq directly and named the DLL in its `COROQ_MODS` setting, and Coroq loaded it
   as a normal mod. So its own launcher and its Mods tab haven't been tried. Rebuilt archives, packs of their own and GTA V
   mods haven't been tried on it either.
+- 2026-12-25, under larp-more-better 0.8.1, on a copied save: `data.rpf` rebuilt by `mod pack` with one longer text, so
+  the entries after it moved, and two loose archives in story000. With the Windows `CreateFileW` hook the game loaded
+  into the world and stood there for 90 s, and no DirectStorage request failed. With v0.2.7 and the same files two
+  requests on `data.rpf` failed (zlib) and the title stopped before its start screen. With v0.2.7 and only the two loose
+  archives it loaded into the world and read both. We didn't look at the changed text on the screen.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 

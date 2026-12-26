@@ -278,7 +278,8 @@ static DWORD WINAPI busy(void* path) {
 // the title and binds its imports before it loads the mods. The image's name says nothing, and its entry point and import
 // directory are cleared in memory, so the loader has to know it by its .pdb's name and read the import slots from the .exe
 // on the command line. Other threads run while the loader hooks. The rebuilt and the loose file have to be read, and an
-// image that is mapped later must not be hooked as well.
+// image that is mapped later must not be hooked as well. An open straight through Windows' CreateFileW, as such a layer's
+// DirectStorage makes, has to give the rebuilt file too.
 static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     const std::wstring added = L"added" + sep + L"new.rpf", g = L"G:" + sep, own = dir + sep + L"game" + sep + L"other.rpf";
     const std::wstring loose = dir + sep + L"loose" + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt";
@@ -313,6 +314,9 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     using Open = HANDLE (*)(const wchar_t*);
     auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
     const std::string a = first(open((g + L"common.rpf").c_str())), b = first(open((g + L"other.rpf").c_str())), n = first(open((g + added).c_str()));
+    auto windows = reinterpret_cast<decltype(&CreateFileW)>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CreateFileW"));
+    auto direct = [&](const std::wstring& path) { return first(windows(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)); };
+    const std::string da = direct(dir + sep + L"game" + sep + L"common.rpf"), db = direct(own);
     std::string wrong;
     auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
     sameAttributes(ask, g + added, dir + sep + L"rpf" + sep + added, true, wrong);
@@ -323,12 +327,13 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     readV("common:/data/missing.txt", true, lm);
     DeleteFileW(loose.c_str());
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
-    const int images = logLines(log, "game image at "), said = logLines(log, "the game was mapped before the mods were loaded");
+    const int images = logLines(log, "game image at "), said = logLines(log, "the game was mapped before the mods were loaded"),
+              sent = logLines(log, "open (Windows) "), reads = logLines(log, "common.rpf 0x0 +0xF");  // the title's open and the direct one
     const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty() && strcmp(lv, "LOOSE-A") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
-                    later && goOn && images == 1 && said == 1;
+                    da == "MOD" && db == "OTHER" && sent == 1 && reads == 2 && later && goOn && images == 1 && said == 1;
     printf("%s: with the title mapped before the loader, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s, "
-           "a loose file read %s, one no mod has %s, images hooked %d, the other threads %s\n",
-           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, images, goOn ? "went on" : "STOPPED");
+           "a loose file read %s, one no mod has %s, straight through Windows %s and %s (%d sent on, %d reads logged), images hooked %d, the other threads %s\n",
+           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, da.c_str(), db.c_str(), sent, reads, images, goOn ? "went on" : "STOPPED");
     return ok ? 0 : 1;
 }
 
