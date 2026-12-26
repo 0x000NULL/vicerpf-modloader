@@ -187,6 +187,69 @@ Streamed files are read once, at start. When two mods have a file of the same na
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
 and a new prop, a model and its archetype added loose, spawned under its own name.
 
+## Patched ranges
+
+A change of a few bytes inside a very large file needs no copy of it. `mods\loose\<mod>\patch\<file>\<any name>.bin`, with
+`<file>` its path below the game folder (`patch\levels.rpf\water.bin`), holds new bytes for one range of that file. The
+game opens and reads its own file, and the loader puts the new bytes over the ones just read. Nothing on disk changes.
+
+A `.bin` is a 40-byte header (little-endian) and then the new bytes:
+
+| Offset | Type | What |
+| --- | --- | --- |
+| 0 | 8 bytes | `VPATCH01` |
+| 8 | u64 | where the range starts in the game's file |
+| 16 | u64 | the size of the game's file |
+| 24 | u32 | the length of the range, 64 MB at most |
+| 28 | u32 | 0 |
+| 32 | u64 | FNV-1a 64 of the game's bytes in the range |
+
+`tools/makepatch.py` makes them (Python 3, nothing else to install):
+
+```
+python tools/makepatch.py diff <game's file> <changed copy> <folder>
+python tools/makepatch.py range <game's file> <offset> <new bytes> <out.bin> [--zlib <room>]
+python tools/makepatch.py check <game's file> <file.bin>...
+```
+
+`diff` compares a changed copy of the same size with the game's file. `range` needs no copy, and with `--zlib` it
+compresses a block to exactly the size the game's one has. If zlib can't do that, it uses Zopfli where that is
+installed (`pip install zopfli`). `check` says whether the loader would take a patch, overlaps with others aside.
+
+The new bytes replace the old ones one for one, as the file holds them. For a compressed entry that means the compressed
+block, whose stream must be exactly as long as the old one, with no zeros after it. At start the loader checks each patch
+against the game's file. One made for other bytes is left out, and the log says why. Where two patches overlap, the first
+mod's is used. A rebuilt file in `rpf\` or a whole one in `g\` is opened instead of the game's, so patches for that file
+do nothing. Patches are read once, at start.
+
+The log says `ready` for each patch taken and `used` for its first 20 reads. What it can't do:
+
+- A handle the loader didn't see opened, such as one that another process duplicated into the game, reads the game's bytes
+  until its write time is asked for (below). The game's own duplicates (`DuplicateHandle`) are followed.
+- 4,096 open handles of patched files are followed at a time. One more reads the game's bytes, and the log says so.
+- With an overlapped read that has no event, another thread waiting on the file handle itself can wake just before the new
+  bytes are in. The thread that made the read, events, callbacks and completion ports are told only after.
+- Reads through a file mapping aren't seen.
+- A handle that can write reads the game's bytes.
+- `CancelIoEx` for one overlapped read doesn't find a read that touches a patch: that read finishes as if the cancel came
+  too late.
+
+An asynchronous (overlapped) read that touches a patch is made without the game's event, callback or completion port, and
+waited for. The new bytes go in, and then the game is told in the way it asked for. Other reads aren't held up.
+
+VODKA keeps unpacked blocks in `dstorage` in its cache folder, under the file's name, size, write time and offset, and uses
+them without reading the archive. A block kept from before would hide a patch. So the loader gives a patched file another
+write time, by 1 second to 194 days earlier, which follows from its patches. It does this in `NtQueryInformationFile`, and
+the file itself isn't changed. Only a handle whose reads are patched, or that can't read, is given that time, as a block of
+the game's own bytes kept under it would hide the patch from then on. A handle that the loader didn't see opened is followed
+from the moment it is asked for its time. One that can't be, or that can write, gives the real time. Blocks kept without the patches, or with other ones, aren't found then. The cost is that none
+of the file's kept blocks are used, so they are all unpacked again. In a cache that is at its size limit (8 GB) VODKA kept no
+new ones, so that happens in every session. A cache folder of its own for the patched setup avoids it.
+
+In the game (1.0.2.1 under VODKA, 2026-12-23): four ranges of `levels.rpf`, in `water.zmt` and `carparks.zmt`, were all
+used, with the game's own blocks of three of them in the cache. A read-only scan of the game's memory found the new values
+and none of the old. No other layer has been tried.
+
 ## For plugins
 
 `vicerpf_mods.dll` exports the loose streamed files the game registered, so a plugin can list them. ViceHook uses it
@@ -386,6 +449,17 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `--twice`, a second copy of the loader is loaded under another name: it has to do nothing and say so in
   `vicerpf_mods-second-copy.log`, the first copy's log has to keep its start, and `common.rpf` has to read the
   rebuilt copy
+- with `--patch`, reads of a patched file at every offset and length, one after another and through a reopened handle,
+  have to give the new bytes. The file on disk and a file without a patch have to stay as they are, and a patch that
+  overlaps another, was made for other bytes or isn't a patch file has to be refused. The patched file has to have
+  another write time, the same by every way of asking, and other files their own. Overlapped reads, cached and straight
+  from the disk, have to have the new bytes when their event, file handle, callback, completion port or thread pool says so.
+  A read whose file is closed meanwhile has to be told of too. Duplicated handles have to read the new bytes, and another
+  file that gets a closed handle's value has to keep its own bytes and write time. A handle has to have the other write time
+  and the new bytes, or neither: also one the loader didn't see opened, one that can write, and one more than it can follow.
+  Handles closed by `NtClose` have to make room for others. Threads that read one opening from its own position have to
+  get each part of the file once, with the new bytes in their place, and never the game's bytes of a patched range when
+  another thread moves that position
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

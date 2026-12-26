@@ -15,6 +15,7 @@ jobs:
           python-version: '3.12'
       - run: python tools/doccheck.py selftest
       - run: python tools/doccheck.py
+      - run: python tools/makepatch.py selftest
       - run: |
           cmake -S . -B build -A x64
           cmake --build build --config Release
@@ -35,6 +36,8 @@ jobs:
           $o = & "$d\harness.exe" --vodka $d; $o; if ($LASTEXITCODE -or "$o" -notlike 'PASS*') { exit 1 }
           # a damaged .exe on the command line: nothing hooked, no fault
           & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
+          # patched ranges of the game's own files
+          & "$d\harness.exe" --patch $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
           # two loader copies in one mods folder: the second stands down
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
           # the title mapped and bound before the loader is loaded, with other threads running
