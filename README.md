@@ -12,11 +12,12 @@ Layers it has run under in the game (Xbox 1.0.2.1):
 - VIctory-NVIDIA: 2026-12-16 (rebuilt texture stores read, 164 requests, none failed).
 - VODKA: 2026-12-21 (0.8.1, the loader of v0.2.5, a loose streamed model registered; v0.2.4 crashed on the same file).
   Before that 2026-12-13 and 2026-12-19 (a rebuilt `common.rpf` opened in place of the game's).
-- Coroq: 2026-12-25 (Coroq 1.5.1, the loader of v0.2.7, one loose file read, alone and together with ViceHook). Rebuilt
-  archives, packs of their own and GTA V mods haven't been tried there. v0.2.6 and older can't find the game on Coroq.
-- larp-more-better: 2026-12-25 (0.8.1, a rebuilt `data.rpf` and two loose archives read, no failed reads). The
-  contributor of this support ran it, we haven't. v0.2.7 reads loose archives there, but a rebuilt one stops the title
-  before its start screen.
+- Coroq: 2026-12-25 (Coroq 1.5.1, the loader of v0.2.7, one loose file read, alone and together with ViceHook) and
+  2026-12-26 (a rebuilt `data.rpf` read, with a newer loader than v0.2.7). Packs of their own and GTA V mods haven't
+  been tried there. v0.2.6 and older can't find the game on Coroq.
+- larp-more-better: 2026-12-25 (0.8.1, a rebuilt `data.rpf` and two loose archives read, no failed reads) and
+  2026-12-26 (the same with 26 patches over all of `common.rpf`). The contributor of this support ran both, we haven't.
+  v0.2.7 reads loose archives there, but a rebuilt one stops the title before its start screen.
 
 darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
 the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
@@ -55,10 +56,11 @@ You can also copy `vicerpf_mods.dll` from a
 | Coroq | `%LOCALAPPDATA%\Coroq\mods` (v0.2.7 or newer) |
 | larp-more-better | `mods` next to its `bin` folder (newer than v0.2.7 for rebuilt archives) |
 
-Coroq needs v0.2.7, and vicerpf 0.14.0 still downloads v0.2.6. So for Coroq, get the DLL by hand. In Coroq, open the
-game's Mods tab and add it with "Add a mod...". If you copy it into the folder instead, turn it on in that tab, because
-Coroq leaves a new file off. This step comes from Coroq's own guide, we haven't tried it. Your loose files go in
-`%LOCALAPPDATA%\Coroq\mods\loose\<mod>`. Only a loose file has been tried there.
+Coroq needs v0.2.7. vicerpf 0.15.0 and newer download that one, but we haven't tried `mod loader` with Coroq's folder.
+So for Coroq, get the DLL by hand. In Coroq, open the game's Mods tab and add it with "Add a mod...". If you copy it
+into the folder instead, turn it on in that tab, because Coroq leaves a new file off. This step comes from Coroq's own
+guide, we haven't tried it. Your loose files go in `%LOCALAPPDATA%\Coroq\mods\loose\<mod>`. One loose file has been
+tried there with v0.2.7. One rebuilt archive has been tried too, but only with a build newer than v0.2.7.
 
 To try your own files:
 
@@ -325,7 +327,8 @@ larp-more-better maps the title first too, and its DirectStorage opens the archi
 rebuilt one's offsets: a zlib chunk failed and the title stopped on an assertion. So for a layer that maps the title
 first, Windows' `CreateFileW` (kernelbase) is hooked too when there are rebuilt or patched files. It redirects the same
 paths and follows the handles of patched files. The log names the redirected opens `open (Windows)`. `harness.exe
---mapped` checks both.
+--mapped` checks both. Under Coroq 1.5.1 the rebuilt archive was opened through the title's `CreateFileW`
+only, so this hook redirected nothing there.
 
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
 a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The
@@ -370,7 +373,7 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 ## What's been run
 
 All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next four under larp, then
-one under Coroq and one under larp-more-better. The larp-more-better one is the contributor's, the others are ours.
+two under Coroq and two under larp-more-better. The larp-more-better ones are the contributor's, the others are ours.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
 - 2026-12-02: two launches crashed on resources written by the old writer (vicerpf up to 0.2.1). A later launch that
@@ -401,15 +404,26 @@ one under Coroq and one under larp-more-better. The larp-more-better one is the 
   without the loader, with the loader alone, and with the loader and ViceHook. With the loader the game opened the loose
   file and had the changed height, both times. It closed normally each time. The loader and the `loose` folder were in
   `%LOCALAPPDATA%\Coroq\mods`. We started Coroq directly and named the DLL in its `COROQ_MODS` setting, and Coroq loaded it
-  as a normal mod. So its own launcher and its Mods tab haven't been tried. Rebuilt archives, packs of their own and GTA V
-  mods haven't been tried on it either.
+  as a normal mod. So its own launcher and its Mods tab haven't been tried. Packs of their own and GTA V mods haven't been
+  tried on it either.
+- 2026-12-26, under Coroq 1.5.1, built from its source, on a copied save: a build newer than v0.2.7, with the Windows
+  `CreateFileW` hook. `data.rpf` was rebuilt with four changed texts. There were two starts, without the loader and with
+  it, and both reached the world and closed normally. With the loader the game opened the rebuilt archive twice, both
+  times through the title's own `CreateFileW` and not through the new hook, and the changed texts were in its memory.
+  Nobody looked at them on the screen. So this run shows that a rebuilt archive loads under Coroq. It doesn't test the
+  new hook, and we didn't run v0.2.7 with a rebuilt archive there.
 - 2026-12-25, under larp-more-better 0.8.1, on a copied save, run by the contributor and not by us: `data.rpf` rebuilt
   by `mod pack` with one longer text, so the entries after it moved, and two loose archives in story000. With the
   Windows `CreateFileW` hook the game loaded into the world and stood there for 90 s, and no DirectStorage request
   failed. With v0.2.7 and the same files two requests on `data.rpf` failed (zlib) and the title stopped before its
   start screen. With v0.2.7 and only the two loose archives it loaded into the world and read both. Nobody looked at
-  the changed text on the screen. These runs were made before the last change to the hook, which follows patched files
-  opened through Windows' `CreateFileW`. Only the harness has checked that part.
+  the changed text on the screen.
+- 2026-12-26, under larp-more-better 0.8.1, on a copied save, run by the contributor and not by us: the version whose
+  hook also follows patched files opened through Windows' `CreateFileW`, with a rebuilt `data.rpf`, two loose archives
+  and 26 patches that cover all of `common.rpf`. The game loaded into the world and stood there for 90 s without a
+  failed read, and the log says `used` for all 26 patches. The patches held the same bytes as the game's file, so
+  nothing visible changed. The version before wasn't run with them, so it isn't known how many reads it would have
+  missed.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 
