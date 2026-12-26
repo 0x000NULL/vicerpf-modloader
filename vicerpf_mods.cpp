@@ -1970,6 +1970,23 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     if (game && !g_done.exchange(true)) {
         logf(game == reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) ? L"the game is this process's own executable (a PC build)"
                                                                            : L"the game was mapped before the mods were loaded");
+        if (game == reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) && g_gameDir.empty()) {
+            wchar_t exePath[MAX_PATH * 4] = {};
+            DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH * 4);
+            if (n > 0 && n < MAX_PATH * 4) {
+                std::wstring p = normParts(exePath);
+                size_t slash = p.find_last_of(L"\x5C");
+                if (slash != std::wstring::npos) {
+                    std::wstring exeDir = p.substr(0, slash);
+                    size_t slash2 = exeDir.find_last_of(L"\x5C");
+                    std::wstring exeDirName = exeDir.substr(slash2 + 1);
+                    g_gameDir = (_wcsicmp(exeDirName.c_str(), L"native") == 0)
+                        ? p.substr(0, slash2)
+                        : exeDir;
+                    logf(L"game folder key (PC build): %s", g_gameDir.c_str());
+                }
+            }
+        }
         install(game, true);
         return TRUE;
     }
