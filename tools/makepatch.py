@@ -3,9 +3,9 @@
     python tools/makepatch.py diff <game's file> <changed copy> <folder>
         one .bin for each range where the two differ. They have to be the same size.
     python tools/makepatch.py range <game's file> <offset> <new bytes> <out.bin> [--zlib <room>]
-        one .bin that puts the file <new bytes> at <offset>. With --zlib the bytes are compressed first and filled up
-        with zeros to <room> bytes, the size the block has in the game's file. Zopfli is used for a block zlib can't
-        get small enough, where it is installed (pip install zopfli).
+        one .bin that puts the file <new bytes> at <offset>. With --zlib the bytes are compressed first, to a stream of
+        exactly <room> bytes, the size the block has in the game's file. Zopfli is used for a block zlib can't get
+        small enough, where it is installed (pip install zopfli).
     python tools/makepatch.py check <game's file> <file.bin>...
         whether the loader would take each .bin for this file. It doesn't look for overlaps between them.
     python tools/makepatch.py selftest
@@ -99,24 +99,62 @@ def diff(game, changed, folder):
     return "\n".join(lines)
 
 
-def squeeze(data, room):
-    """DATA as a zlib stream, filled up with zeros to ROOM bytes."""
-    for level in (9, 8, 7, 6):
-        for memory in (9, 8):
-            for strategy in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FILTERED):
-                c = zlib.compressobj(level, zlib.DEFLATED, 15, memory, strategy)
-                z = c.compress(data) + c.flush()
-                if len(z) <= room:
-                    return z.ljust(room, b"\0")
+def empty_blocks(n):
+    """N bytes of deflate blocks without data, to go in front of the first block. None for 1 to 4 and 8 bytes."""
+    # An empty stored block is 5 bytes. 1, 2 or 3 empty fixed blocks (10 bits each) in front of it make 6, 7 or 9.
+    if n < 5 or n == 8:
+        return None if n else b""
+    fives, rest = divmod(n, 5)
+    if rest == 3:  # 13 is 6 and 7
+        return empty_blocks(6) + empty_blocks(7) + empty_blocks(n - 13)
+    fixed, used = {0: (0, 0), 1: (1, 1), 2: (2, 2), 4: (3, 4)}[rest]  # how many, and the bytes they add
+    bits = sum(0b010 << 10 * i for i in range(fixed))  # BFINAL 0, BTYPE 01, end of block 0000000
+    return bits.to_bytes(used, "little") + b"\0\0\0\xFF\xFF" + b"\0\0\0\xFF\xFF" * (fives - 1)
+
+
+def fill(z, room):
+    """The zlib stream Z made exactly ROOM bytes long, or None where it can't be."""
+    blocks = empty_blocks(room - len(z)) if len(z) <= room else None
+    return None if blocks is None else z[:2] + blocks + z[2:]
+
+
+def zlib_streams(data):
+    for flush in (None, zlib.Z_BLOCK, zlib.Z_PARTIAL_FLUSH):  # the last two end it 1 to 3 bytes longer
+        for level in (9, 8, 7, 6):
+            for memory in (9, 8):
+                for strategy in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FILTERED):
+                    c = zlib.compressobj(level, zlib.DEFLATED, 15, memory, strategy)
+                    yield c.compress(data) + (c.flush(flush) if flush is not None else b"") + c.flush()
+
+
+def zopfli_streams(data):
     try:
         import zopfli.zlib
     except ImportError:
-        raise Stop(f"the new block doesn't fit in {room} bytes with zlib. Zopfli packs tighter: pip install zopfli")
+        return
     for rounds in (15, 200, 1000):
-        z = zopfli.zlib.compress(data, numiterations=rounds)
-        if len(z) <= room:
-            return z.ljust(room, b"\0")
-    raise Stop(f"the new block doesn't fit in {room} bytes, with Zopfli either")
+        for most in (15, 5, 1):  # blocks at most: other sizes to try
+            yield zopfli.zlib.compress(data, numiterations=rounds, blocksplittingmax=most)
+
+
+def squeeze(data, room):
+    """DATA as a zlib stream of exactly ROOM bytes. The game compares the two, so no padding after it."""
+    least = None
+    for streams in (zlib_streams, zopfli_streams):
+        for z in streams(data):
+            whole = fill(z, room)
+            if whole is not None:
+                d = zlib.decompressobj()
+                if d.decompress(whole) != data or not d.eof or d.unused_data or len(whole) != room:
+                    raise Stop("the new block doesn't unpack to the new bytes")
+                return whole
+            least = len(z) if least is None else min(least, len(z))
+    why = f"doesn't fit in {room} bytes" if least > room else f"can't be made exactly {room} bytes long"
+    try:
+        import zopfli.zlib
+    except ImportError:
+        raise Stop(f"the new block {why} with zlib. Zopfli packs tighter: pip install zopfli")
+    raise Stop(f"the new block {why}, with Zopfli either")
 
 
 def patch_range(game, offset, new, out, room=None):
@@ -128,6 +166,8 @@ def patch_range(game, offset, new, out, room=None):
             raise Stop(f"there is no zlib block at 0x{offset:X} of {game.name}")
         if not stream.eof:
             raise Stop(f"the zlib block at 0x{offset:X} of {game.name} is longer than {room} bytes")
+        if stream.unused_data:
+            raise Stop(f"the zlib block at 0x{offset:X} of {game.name} is {room - len(stream.unused_data)} bytes long, not {room}")
         if len(old) != len(new):
             raise Stop(f"the block there holds {len(old)} bytes and the new one {len(new)}. They have to be the same")
         new = squeeze(new, room)
@@ -211,14 +251,31 @@ def selftest():
         # a compressed block
         block = b"some text, " * 400
         z = zlib.compress(block, 1)
-        room = len(z) + 8
-        game.write_bytes(b"head" + z.ljust(room, b"\0") + b"tail")
+        room = len(z)
+        game.write_bytes(b"head" + z + b"tail")
         patch_range(game, 4, block.replace(b"text", b"TEXT"), t / "z" / "z.bin", room)
         after = patched(game, t / "z")
-        expect("a compressed block", zlib.decompressobj().decompress(after[4:4 + room]) == block.replace(b"text", b"TEXT") and after[4 + room:] == b"tail")
+        stream = zlib.decompressobj()
+        expect("a compressed block", stream.decompress(after[4:]) == block.replace(b"text", b"TEXT") and stream.eof and stream.unused_data == b"tail")
         stops("a block of another size", patch_range, game, 4, block + b"!", t / "no.bin", room)
-        stops("less room than the block has", patch_range, game, 4, block, t / "no.bin", len(z) - 8)
+        stops("less room than the block has", patch_range, game, 4, block, t / "no.bin", room - 8)
+        stops("more room than the block has", patch_range, game, 4, block, t / "no.bin", room + 1)
         stops("a place without a block", patch_range, game, 0, block, t / "no.bin", room)
+        # a stream has to end where its room does, whatever the gap
+        z = next(zlib_streams(block))
+        for gap in range(300):
+            whole = fill(z, len(z) + gap)
+            expect(f"which gaps can be filled, {gap}", (whole is None) == (gap in (1, 2, 3, 4, 8)))
+            if whole is not None:
+                stream = zlib.decompressobj()
+                expect(f"a gap of {gap}", len(whole) == len(z) + gap and stream.decompress(whole) == block and stream.eof and not stream.unused_data)
+        expect("a stream that is too long", fill(z, len(z) - 1) is None)
+        text = b"".join(b"%d," % (i * i % 9973) for i in range(9000))
+        z = next(zlib_streams(text))
+        for gap in (1, 2, 3, 4, 8):  # needs another setting
+            stream = zlib.decompressobj()
+            expect(f"another setting for a gap of {gap}", stream.decompress(squeeze(text, len(z) + gap)) == text and stream.eof and not stream.unused_data)
+        stops("a block that doesn't fit", squeeze, text, 100)
     print("selftest: PASS")
 
 

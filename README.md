@@ -213,14 +213,14 @@ python tools/makepatch.py check <game's file> <file.bin>...
 ```
 
 `diff` compares a changed copy of the same size with the game's file. `range` needs no copy, and with `--zlib` it
-compresses a block into the room the game's one has. If zlib can't get it small enough, it uses Zopfli where that is
+compresses a block to exactly the size the game's one has. If zlib can't do that, it uses Zopfli where that is
 installed (`pip install zopfli`). `check` says whether the loader would take a patch, overlaps with others aside.
 
 The new bytes replace the old ones one for one, as the file holds them. For a compressed entry that means the compressed
-block, which must fit in the room of the old one. At start the loader checks each patch against the game's file. One made
-for other bytes is left out, and the log says why. Where two patches overlap, the first mod's is used. A rebuilt file in
-`rpf\` or a whole one in `g\` is opened instead of the game's, so patches for that file do nothing. Patches are read once,
-at start.
+block, whose stream must be exactly as long as the old one, with no zeros after it. At start the loader checks each patch
+against the game's file. One made for other bytes is left out, and the log says why. Where two patches overlap, the first
+mod's is used. A rebuilt file in `rpf\` or a whole one in `g\` is opened instead of the game's, so patches for that file
+do nothing. Patches are read once, at start.
 
 The log says `ready` for each patch taken and `used` for its first 20 reads. What it can't do:
 
