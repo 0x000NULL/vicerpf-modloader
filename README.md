@@ -223,8 +223,12 @@ compresses a block to exactly the size the game's one has. If zlib can't do that
 installed (`pip install zopfli`). `check` says whether the loader would take a patch, overlaps with others aside.
 
 The new bytes replace the old ones one for one, as the file holds them. For a compressed entry that means the compressed
-block, whose stream must be exactly as long as the old one, with no zeros after it. At start the loader checks each patch
-against the game's file. One made for other bytes is left out, and the log says why. Where two patches overlap, the first
+block, whose stream must be exactly as long as the old one, with no zeros after it. The game stops over any other. At start
+the loader checks each patch against the game's file. One made for other bytes is left out, and the log says why. So is one
+that starts at a compressed block and whose own block doesn't take the same number of bytes, or doesn't unpack to the same
+number. The blocks right after it in the range are checked too. A patch that starts inside a block can't be checked this
+way, and that is what `diff` makes most of the time. The log then says `no compressed block checked`, and the patch is used.
+Where two patches overlap, the first
 mod's is used. A rebuilt file in `rpf\` or a whole one in `g\` is opened instead of the game's, so patches for that file
 do nothing. Patches are read once, at start.
 
@@ -483,7 +487,8 @@ DLL named `victory-image-test.dll`. What it checks:
   rebuilt copy
 - with `--patch`, reads of a patched file at every offset and length, one after another and through a reopened handle,
   have to give the new bytes. The file on disk and a file without a patch have to stay as they are, and a patch that
-  overlaps another, was made for other bytes or isn't a patch file has to be refused. The patched file has to have
+  overlaps another, was made for other bytes or isn't a patch file has to be refused. So has one whose compressed block is
+  shorter than the game's, damaged, or of another unpacked size. The patched file has to have
   another write time, the same by every way of asking, and other files their own. Overlapped reads, cached and straight
   from the disk, have to have the new bytes when their event, file handle, callback, completion port or thread pool says so.
   A read whose file is closed meanwhile has to be told of too. Duplicated handles have to read the new bytes, and another
@@ -492,6 +497,8 @@ DLL named `victory-image-test.dll`. What it checks:
   Handles closed by `NtClose` have to make room for others. Threads that read one opening from its own position have to
   get each part of the file once, with the new bytes in their place, and never the game's bytes of a patched range when
   another thread moves that position
+- `python test/inflate_check.py <harness.exe>` compares the loader's unpacker (`inflate.h`) with Python's zlib, on good, cut
+  and damaged streams. Both have to say the same of each one
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The

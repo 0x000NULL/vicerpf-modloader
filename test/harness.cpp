@@ -25,16 +25,17 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../inflate.h"
 
 static const std::wstring sep(1, static_cast<wchar_t>(0x5C));
 
 // `path` (folders made as needed) holding `text`.
-static bool put(const std::wstring& path, const char* text) {
+static bool put(const std::wstring& path, const std::string& text) {
     for (size_t at = path.find(sep); at != std::wstring::npos; at = path.find(sep, at + 1)) CreateDirectoryW(path.substr(0, at).c_str(), nullptr);
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD n = 0;
-    WriteFile(h, text, static_cast<DWORD>(strlen(text)), &n, nullptr);
+    WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
     CloseHandle(h);
     return true;
 }
@@ -777,10 +778,64 @@ static int reusedValues(Open open, NtCloseFn ntClose, const std::string& other, 
     return bad + !reused;  // none reused: nothing was checked
 }
 
+// TEXT as a zlib stream of stored blocks, with EMPTY blocks without data before it (5 bytes each).
+static std::string zstored(const std::string& text, int empty) {
+    std::string z = "\x78\x01";
+    for (int i = 0; i < empty; i++) z += std::string("\0\0\0\xFF\xFF", 5);
+    const uint16_t n = static_cast<uint16_t>(text.size());
+    z += {1, static_cast<char>(n), static_cast<char>(n >> 8), static_cast<char>(~n), static_cast<char>(~n >> 8)};
+    uint32_t a = 1, b = 0;
+    for (char c : text) a = (a + static_cast<uint8_t>(c)) % 65521, b = (b + a) % 65521;
+    for (uint32_t v : {b >> 8, b, a >> 8, a}) z += static_cast<char>(v);
+    z.insert(z.size() - 4, text);
+    return z;
+}
+
+// Patches over the compressed blocks of blocks.rpf in AT: a stream that doesn't take all of its block's bytes stops the game,
+// so one like that is refused, also in the second block, and one of another unpacked size. WANT: the file with the good one.
+static void putBlocks(const std::wstring& at, const std::wstring& game, std::string* want) {
+    const std::string one = zstored("the first block", 2), two = zstored("the second block", 0), stock = "head" + one + two + "tail, not packed";
+    const std::string good = zstored("THE FIRST BLOCK", 2) + zstored("THE SECOND BLOCK", 0);
+    std::string broken = good;
+    broken[one.size() - 1] ^= 1;
+    put(game + L"blocks.rpf", stock);
+    putPatch(at + L"a_short.bin", stock, 4, zstored("THE FIRST BLOCK", 1) + std::string(5, '\0'));
+    putPatch(at + L"b_size.bin", stock, 4, zstored("THE FIRST BLOCK AND", 1) + "!");
+    putPatch(at + L"c_size.bin", stock, 4, zstored("THE FIRST ", 3));
+    putPatch(at + L"d_broken.bin", stock, 4, broken);
+    putPatch(at + L"e_second.bin", stock, 4, one + zstored("THE SECOND", 1) + "!");
+    putPatch(at + L"f_good.bin", stock, 4, good);
+    putPatch(at + L"g_plain.bin", stock, 4 + good.size(), "TAIL");
+    *want = "head" + good + "TAIL, not packed";
+}
+
+// harness.exe --inflate <file>: what inflate.h says of each stream in the file, a u32 length before each: whole, used, size
+// (test/inflate_check.py).
+static int checkInflate(const wchar_t* path) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    LARGE_INTEGER size{};
+    if (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &size)) return 1;
+    std::vector<uint8_t> all(static_cast<size_t>(size.QuadPart));
+    DWORD got = 0;
+    if (!ReadFile(h, all.data(), static_cast<DWORD>(all.size()), &got, nullptr) || got != all.size()) return 1;
+    for (size_t at = 0; at + 4 <= all.size();) {
+        uint32_t n = 0;
+        memcpy(&n, &all[at], 4);
+        at += 4;
+        if (n > all.size() - at) return 1;
+        const std::vector<uint8_t> one(all.begin() + at, all.begin() + at + n);  // of its own, so a read past it is seen
+        const Unpacked u = unpack(one.data(), one.size(), 1 << 20);
+        printf("%d %zu %llu\n", u.whole, u.used, u.size);
+        at += n;
+    }
+    return 0;
+}
+
 // harness.exe --patch <folder with vicerpf_mods.dll and larp-image-test.dll> <folder>\game\title.exe: patched ranges of the
 // game's own big.rpf (loose\amod\patch\big.rpf\*.bin): whole reads, reads that hold only part of a range, sequential reads
 // and a reopened handle get the new bytes; the rest of the file, the file on disk, and other files stay the game's. A patch
-// made for other bytes, an overlapping one and one that is no patch file are refused. The patched file's write time has to
+// made for other bytes, an overlapping one and one that is no patch file are refused, and so is one whose compressed block
+// isn't as long as the game's. The patched file's write time has to
 // be another one, the same by every way of asking; other files and a handle that can write keep the real one.
 static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     const std::string stock = "0123456789ABCDEFGHIJ", want = "0123xyz789ABCDEFGHIQ";
@@ -798,6 +853,8 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     putPatch(at + L"async.rpf" + sep + L"d.bin", async, 5000, std::string(3000, '#'));
     putPatch(at + L"other.rpf" + sep + L"later.bin", stock, 0, "!!!", false, 1);
     put(at + L"other.rpf" + sep + L"nopatch.bin", "not a patch file, but long enough to hold a header");
+    std::string blocksWant;
+    putBlocks(at + L"blocks.rpf" + sep, game, &blocksWant);
     if (!CopyFileW((dir + sep + L"larp-image-test.dll").c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in\n"); return 1; }
     const NtCloseFn closeUnseen = unseenClose();
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
@@ -807,7 +864,7 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     auto open = reinterpret_cast<Open>(GetProcAddress(title, "openIt"));
     int bad = 0;
     auto readAt = [](HANDLE h, DWORD off, DWORD n) {
-        char b[64] = {};
+        char b[256] = {};
         DWORD got = 0;
         OVERLAPPED ov{};
         ov.Offset = off;
@@ -834,6 +891,9 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     HANDLE o = open(L"other.rpf");
     const std::string other = readAt(o, 0, 20);
     CloseHandle(o);
+    o = open(L"blocks.rpf");
+    const bool blocksRead = readAt(o, 0, 200) == blocksWant;
+    CloseHandle(o);
     HANDLE d = CreateFileW((game + L"big.rpf").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);  // for writing too: never patched
     const std::string disk = readAt(d, 0, 20);
     const uint64_t writing = writeTime(d);
@@ -850,20 +910,28 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     const int badFull = fullTable(open, async, asyncWant, asyncTold, asyncReal), badShared = sharedPosition(open, asyncWant), badMoved = movedPosition(open, asyncWant);
     const bool timeOk = told && told < real && (real - told) % 10000000 == 0 && writing == real && otherTold == otherReal;
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
-    const bool logOk = logLines(log, ".bin: ready, ") == 3 && logLines(log, "c_overlap.bin: not used: another patch") == 1 &&
+    const bool blocksOk = blocksRead && logLines(log, "a_short.bin: not used: its block at 0x4 takes 31 of 36 bytes") == 1 &&
+                          logLines(log, "b_size.bin: not used: its block at 0x4 is not a whole zlib stream of 36 bytes that unpacks to 15") == 1 &&
+                          logLines(log, "c_size.bin: not used: its block at 0x4 unpacks to 10 bytes, the game's to 15") == 1 &&
+                          logLines(log, "d_broken.bin: not used: its block at 0x4 is not") == 1 && logLines(log, "e_second.bin: not used: its block at 0x28 ") == 1 &&
+                          logLines(log, "f_good.bin: ready, ") == 1 && logLines(log, ", 2 compressed blocks checked") == 1 && logLines(log, "no compressed block checked") == 4;
+    const bool logOk = logLines(log, ".bin: ready, ") == 5 && logLines(log, "c_overlap.bin: not used: another patch") == 1 &&
                        logLines(log, "wrong.bin: not used: the game's file is not") == 1 && logLines(log, "patch.bin: not used: it is not a patch") == 1 &&
                        logLines(log, "later.bin: not used: it is not a patch") == 1 && logLines(log, "a.bin: used, ") == 20;
     for (const wchar_t* f : {L"big.rpf\\a.bin", L"big.rpf\\b.bin", L"async.rpf\\d.bin",
-                             L"big.rpf\\c_overlap.bin", L"other.rpf\\wrong.bin", L"other.rpf\\later.bin", L"other.rpf\\nopatch.bin"}) DeleteFileW((at + f).c_str());
-    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && !badShared && !badMoved && seq == want && other == stock && disk == stock && logOk && timeOk;
+                             L"big.rpf\\c_overlap.bin", L"other.rpf\\wrong.bin", L"other.rpf\\later.bin", L"other.rpf\\nopatch.bin",
+                             L"blocks.rpf\\a_short.bin", L"blocks.rpf\\b_size.bin", L"blocks.rpf\\c_size.bin", L"blocks.rpf\\d_broken.bin",
+                             L"blocks.rpf\\e_second.bin", L"blocks.rpf\\f_good.bin", L"blocks.rpf\\g_plain.bin"}) DeleteFileW((at + f).c_str());
+    const bool ok = !bad && !badAsync && !badDup && !badPort && !badReused && !badUnseen && !badFull && !badShared && !badMoved && seq == want && other == stock && disk == stock && blocksOk && logOk && timeOk;
     printf("%s: patched ranges: wrong reads: %d by offset, %d overlapped %s, %d of duplicates, %d of duplicates at a port, %d of reused handles, %d of unseen handles %s, %d with too many handles, %d by threads at one position, %d while it is moved; sequential %s, "
-           "another file %s, the file on disk %s, its write time %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull, badShared, badMoved,
-           seq.c_str(), other.c_str(), disk.c_str(), timeOk ? "another one" : "WRONG", logOk ? "right" : "WRONG");
+           "another file %s, the file on disk %s, its write time %s, compressed blocks %s, the log %s\n", ok ? "PASS" : "FAIL", bad, badAsync, failed.c_str(), badDup, badPort, badReused, badUnseen, failedUnseen.c_str(), badFull, badShared, badMoved,
+           seq.c_str(), other.c_str(), disk.c_str(), timeOk ? "another one" : "WRONG", blocksOk ? "right" : "WRONG", logOk ? "right" : "WRONG");
     return ok ? 0 : 1;
 }
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
+    if (argc == 3 && wcscmp(argv[1], L"--inflate") == 0) return checkInflate(argv[2]);
     if (argc == 4 && wcscmp(argv[1], L"--patch") == 0) return checkPatch(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);

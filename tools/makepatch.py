@@ -8,6 +8,8 @@
         small enough, where it is installed (pip install zopfli).
     python tools/makepatch.py check <game's file> <file.bin>...
         whether the loader would take each .bin for this file. It doesn't look for overlaps between them.
+A .bin that starts at a compressed block has to hold a block of the same length and unpacked size, as the loader refuses
+any other.
     python tools/makepatch.py selftest
 
 Offsets and sizes are decimal, or hexadecimal with 0x. The game's file is only read. The .bin files go in
@@ -24,6 +26,7 @@ MAGIC = b"VPATCH01"
 MOST = 64 << 20  # the longest range the loader takes
 STEP = 1 << 20
 GAP = 64         # changes closer than this go in one .bin
+UNPACKED = 256 << 20  # a block that unpacks to more isn't checked
 
 
 class Stop(Exception):
@@ -43,6 +46,31 @@ def read_at(path, offset, n):
         return f.read(n)
 
 
+def unpack(data, most):
+    """The bytes the zlib stream at the start of DATA takes and gives, or None: no whole one there, or it gives more than MOST."""
+    stream = zlib.decompressobj()
+    try:
+        out = stream.decompress(data, most + 1)
+    except zlib.error:
+        return None
+    return (len(data) - len(stream.unused_data), len(out)) if stream.eof and len(out) <= most else None
+
+
+def wrong_block(old, new, offset):
+    """What is wrong with a compressed block in NEW, or None: wrongBlock in vicerpf_mods.cpp. OLD: the game's bytes there."""
+    at = 0
+    while at < len(old):
+        was = unpack(memoryview(old)[at:], UNPACKED)
+        if was is None:
+            break
+        got = unpack(memoryview(new)[at:at + was[0]], was[1])
+        if got != was:
+            what = "is not a whole zlib stream" if got is None else f"takes {got[0]} bytes and unpacks to {got[1]}"
+            return f"its block at 0x{offset + at:X} {what}. The game's takes {was[0]} bytes and unpacks to {was[1]}, and both have to be the same: use range --zlib"
+        at += was[0]
+    return None
+
+
 def write_patch(game, offset, new, out):
     """One .bin for the bytes NEW at OFFSET of GAME. Gives a line that says what it holds."""
     size = game.stat().st_size
@@ -53,6 +81,9 @@ def write_patch(game, offset, new, out):
     old = read_at(game, offset, len(new))
     if old == new:
         raise Stop(f"{game.name} already has these bytes at 0x{offset:X}")
+    wrong = wrong_block(old, new, offset)
+    if wrong:
+        raise Stop(f"the loader wouldn't use this patch: {wrong}")
     if out.exists() and out.samefile(game):
         raise Stop(f"{out} is the game's file itself: the .bin needs a name of its own")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -187,7 +218,7 @@ def check(game, file):
     old = read_at(game, offset, length)
     if len(old) != length or fnv1a(old) != stock:
         return "it is made for other bytes than this file has there"
-    return None
+    return wrong_block(old, read_at(file, HEADER.size, length), offset)
 
 
 def selftest():
@@ -261,6 +292,21 @@ def selftest():
         stops("less room than the block has", patch_range, game, 4, block, t / "no.bin", room - 8)
         stops("more room than the block has", patch_range, game, 4, block, t / "no.bin", room + 1)
         stops("a place without a block", patch_range, game, 0, block, t / "no.bin", room)
+        # a block the loader refuses: too short, with zeros after it, damaged, or of another unpacked size. Also the second one
+        other = zlib.compress(b"another block, " * 90)
+        game.write_bytes(b"head" + z + other + b"tail")
+        same = squeeze(block.replace(b"text", b"TEXT"), room)
+        for what, new in (("a short block", same[:-1]), ("zeros after a block", zlib.compress(block, 9) + bytes(room - len(zlib.compress(block, 9)))),
+                          ("a damaged block", same[:-1] + bytes([same[-1] ^ 1])), ("another unpacked size", squeeze(block[:-1], room)), ("a damaged second block", same + other[:-1] + b"!")):
+            if what == "a short block":  # it covers only a part of the block, so there is nothing to compare
+                expect(what, wrong_block(z[:-1], new, 4) is None)
+                continue
+            stops(what, patch_range, game, 4, new, t / "no.bin")
+            old = game.read_bytes()[4:4 + len(new)]
+            (t / "bad.bin").write_bytes(HEADER.pack(MAGIC, 4, game.stat().st_size, len(new), 0, fnv1a(old)) + new)
+            expect(what, "block at 0x" in (check(game, t / "bad.bin") or ""))
+        patch_range(game, 4, same + zlib.compress(b"ANOTHER BLOCK, " * 90), t / "two.bin")
+        expect("two good blocks", check(game, t / "two.bin") is None)
         # a stream has to end where its room does, whatever the gap
         z = next(zlib_streams(block))
         for gap in range(300):

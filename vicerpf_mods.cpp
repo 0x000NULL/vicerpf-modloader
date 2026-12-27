@@ -34,6 +34,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "inflate.h"
 
 namespace {
 
@@ -1685,8 +1686,32 @@ PatchedFile* patchedFileAt(const std::wstring& target) {
     return g_patched.back().get();
 }
 
-// Takes the patch FILE for the game's file TARGET. Gives why not, or null when it is taken.
-const wchar_t* addPatch(const std::wstring& file, const std::wstring& target) {
+// The game goes on to its next block only when a compressed block took every byte it has in the archive, and gave as many as
+// the archive's table says. The table is encrypted, so the old bytes tell both: as long as they are whole zlib streams from
+// the range's start on, the new ones have to be streams of the same lengths and unpacked sizes. Gives what is wrong, or
+// nothing. BLOCKS: how many were compared; the rest of the range, or all of it, can't be checked.
+std::wstring wrongBlock(const std::vector<uint8_t>& old, const std::vector<uint8_t>& now, uint64_t offset, int* blocks) {
+    const uint64_t most = 256u << 20;  // a block that unpacks to more isn't checked
+    *blocks = 0;
+    for (size_t at = 0; at < old.size();) {
+        const Unpacked was = unpack(old.data() + at, old.size() - at, most);
+        if (!was.whole) break;
+        const Unpacked is = unpack(now.data() + at, was.used, was.size);
+        if (!is.whole || is.used != was.used || is.size != was.size) {
+            wchar_t why[160];
+            if (is.whole && is.used != was.used) swprintf_s(why, L"its block at 0x%llX takes %zu of %zu bytes", offset + at, is.used, was.used);
+            else if (is.whole) swprintf_s(why, L"its block at 0x%llX unpacks to %llu bytes, the game's to %llu", offset + at, is.size, was.size);
+            else swprintf_s(why, L"its block at 0x%llX is not a whole zlib stream of %zu bytes that unpacks to %llu", offset + at, was.used, was.size);
+            return std::wstring(why) + L". Make it again with makepatch.py range --zlib";
+        }
+        ++*blocks;
+        at += was.used;
+    }
+    return L"";
+}
+
+// Takes the patch FILE for the game's file TARGET. Gives why not, or nothing when it is taken.
+std::wstring addPatch(const std::wstring& file, const std::wstring& target) {
     if (g_gameFolder.empty()) return L"the game folder isn't known";
     auto p = std::make_unique<Patch>();
     PatchHeader& head = p->head;
@@ -1701,12 +1726,16 @@ const wchar_t* addPatch(const std::wstring& file, const std::wstring& target) {
     if (p->bytes.empty()) return L"it can't be read";
     const std::vector<uint8_t> stock = readRange(g_gameFolder + target, head.offset, head.length, &size);
     if (stock.empty() || size != head.fileSize || fnv1a(stock.data(), stock.size()) != head.stock) return L"the game's file is not the one it was made for";
+    int blocks = 0;
+    const std::wstring wrong = wrongBlock(stock, p->bytes, head.offset, &blocks);
+    if (!wrong.empty()) return wrong;
     PatchedFile* f = patchedFileAt(target);
     if (!f) return L"the game's file can't be opened";
     if (f->touched(head.offset, head.length)) return L"another patch changes the same bytes";
-    logf(L"patch %s: ready, %s 0x%llX +0x%X", file.c_str(), target.c_str(), head.offset, head.length);
+    const std::wstring checked = blocks ? std::to_wstring(blocks) + L" compressed blocks checked" : L"no compressed block checked";
+    logf(L"patch %s: ready, %s 0x%llX +0x%X, %s", file.c_str(), target.c_str(), head.offset, head.length, checked.c_str());
     f->patches.push_back(std::move(p));
-    return nullptr;
+    return L"";
 }
 
 // The patches of every mod. Before the hooks go in. Where two overlap the first mod's stays.
@@ -1717,7 +1746,8 @@ void findPatches() {
         for (auto& f : found) {
             const size_t slash = f.first.find_last_of(kSep);
             if (!endsWith(f.first, L".bin") || slash == 0) continue;
-            if (const wchar_t* why = addPatch(f.second, f.first.substr(0, slash))) logf(L"patch %s: not used: %s", f.second.c_str(), why);
+            const std::wstring why = addPatch(f.second, f.first.substr(0, slash));
+            if (!why.empty()) logf(L"patch %s: not used: %s", f.second.c_str(), why.c_str());
         }
     }
     for (auto& f : g_patched) {
