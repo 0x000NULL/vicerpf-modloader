@@ -54,13 +54,14 @@ You can also copy `vicerpf_mods.dll` from a
 | darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set that |
 | VODKA | `mods` next to `vodka.exe` |
 | Coroq | `%LOCALAPPDATA%\Coroq\mods` (v0.2.7 or newer) |
-| larp-more-better | `mods` next to its `bin` folder (newer than v0.2.7 for rebuilt archives) |
+| larp-more-better | `mods` next to its `bin` folder (v0.2.8 or newer for rebuilt archives) |
 
-Coroq needs v0.2.7. vicerpf 0.15.0 and newer download that one, but we haven't tried `mod loader` with Coroq's folder.
+Coroq needs v0.2.7 or newer. vicerpf 0.15.0 and newer download one that does, but we haven't tried `mod loader` with
+Coroq's folder.
 So for Coroq, get the DLL by hand. In Coroq, open the game's Mods tab and add it with "Add a mod...". If you copy it
 into the folder instead, turn it on in that tab, because Coroq leaves a new file off. This step comes from Coroq's own
 guide, we haven't tried it. Your loose files go in `%LOCALAPPDATA%\Coroq\mods\loose\<mod>`. One loose file has been
-tried there with v0.2.7. One rebuilt archive has been tried too, but only with a build newer than v0.2.7.
+tried there with v0.2.7. One rebuilt archive has been tried too, with a test build made on the way to v0.2.8.
 
 To try your own files:
 
@@ -258,7 +259,12 @@ new ones, so that happens in every session. A cache folder of its own for the pa
 
 In the game (1.0.2.1 under VODKA, 2026-12-23): four ranges of `levels.rpf`, in `water.zmt` and `carparks.zmt`, were all
 used, with the game's own blocks of three of them in the cache. A read-only scan of the game's memory found the new values
-and none of the old. No other layer has been tried.
+and none of the old. Under larp (2026-12-25) one patch of `water.zmt` was used, see
+[What's been run](#whats-been-run). The check of compressed blocks is newer than both runs and hasn't been run in the game
+yet.
+
+`makepatch.py` was changed after both runs. The way it now fills a compressed block to the exact size has only been checked
+offline. No patch it made that way has been run in the game yet.
 
 ## For plugins
 
@@ -382,7 +388,7 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next five under larp, then
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next six under larp, then
 two under Coroq and two under larp-more-better. The larp-more-better ones are the contributor's, the others are ours.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
@@ -410,6 +416,9 @@ two under Coroq and two under larp-more-better. The larp-more-better ones are th
   (02bcb47).
 - 2026-12-25, under larp: the loader of fce91c7 (v0.2.7's code), one start. One loose file, the game's `water.zmt`
   with one height changed from 28.691 to 35.691. The game had the changed height.
+- 2026-12-25, under larp, on a copied save: v0.2.7 with the patched ranges, one start. One patch of `levels.rpf` changed
+  seven heights in `water.zmt`. The game was asked for one of them and gave 35.691 instead of 28.691. The log said `ready`
+  and `used`, and five places the patch doesn't change had the game's own heights.
 - 2026-12-25, under larp, on a copied save: v0.2.7 with the change for a hooked `RegisterStreamingFile`, one start. Two
   plugins of our own hooked the function too, one before the loader and one after it. One new model and one replaced one
   from `loose` were registered, and the new one spawned. The game's own model did too.
