@@ -43,7 +43,7 @@ jobs:
           # the unpacker that checks their compressed blocks, against Python's zlib
           python test/inflate_check.py "$d\harness.exe"; if ($LASTEXITCODE) { exit 1 }
           # a new loose .ztyp is asked for at each session load; not without the game's request function
-          foreach ($t in '--types', '--types-off') { & "$d\harness.exe" $t $d; if ($LASTEXITCODE) { exit 1 } }
+          foreach ($t in '--types', '--types-off', '--types-late') { & "$d\harness.exe" $t $d; if ($LASTEXITCODE) { exit 1 } }
           # two loader copies in one mods folder: the second stands down
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
           # the title mapped and bound before the loader is loaded, with other threads running

@@ -1537,11 +1537,14 @@ uint64_t hkStartupSets() {
 // where the game asks for its own permanent ones, at every session load as the game does. One that an archive has too is left to
 // the game. A file is only asked for when it's in its place in the type files' store: the index is the store's first plus the
 // place, which also leaves out every other kind of file. The game's function is called without g_streamLock.
+// Every archive of the session is registered by now, so new files still waiting for the first game file of their type go in
+// first: a .ztyp added later than this would be asked for at the next session load only.
 void hkPermanentTypes() {
     g_permanentTypes();
     std::vector<uint32_t> ask;
     {
         std::lock_guard<std::mutex> lock(g_streamLock);
+        addNew(0);
         for (auto& f : g_stream) {
             if (!f.ready || !f.added || f.stock || !stillRegistered(f) || f.index - *g_typesFirst != f.slot) continue;
             ask.push_back(f.index);

@@ -290,12 +290,12 @@ extern "C" __declspec(dllexport) const char* registerArchive() {
 
 // The start-up packs' function: the archive's files registered inside it, and what the loader adds once it is back. The
 // first time there is a pause of more than 2 s between two of them, as on a slow disk.
-static bool g_onlyTypes;  // typeSession's packs: a model, so a new one can be added, and two type files
+static bool g_onlyTypes, g_typesLate;  // typeSession's packs: a model, so a new one can be added, and two type files (LATE: after the start-up packs)
 extern "C" void startupImpl() {
     if (g_onlyTypes) {
         auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
         uint32_t out = 0;
-        for (uint32_t i : {1u, 7u, 8u}) reg(&out, (1u << 16) | i);
+        for (uint32_t i : {1u, 7u, 8u}) if (i == 1 || !g_typesLate) reg(&out, (1u << 16) | i);
         return;
     }
     g_slowPacks = !g_passes;
@@ -309,7 +309,7 @@ extern "C" __declspec(dllexport) const char* startupSets() {
 
 // A session load as far as the type files: the start-up packs, a later pack with types_late, then the step for permanent type
 // files. Gives what was asked for, in order: "game" for the step's own, and each file as name:index:tag. LOST: the stores drop
-// every file before that step.
+// every file before that step. LATE: no type file is in the start-up packs.
 static std::string g_asked;
 extern "C" void permanentImpl() { g_asked += "game "; }
 struct TypeFileTag { uint64_t tag; uint32_t unused, index; };
@@ -320,13 +320,14 @@ extern "C" void typeTagImpl(void*, void*, const TypeFileTag* t) {
     snprintf(line, sizeof line, "%s:%X:%llX ", name.c_str(), t->index, t->tag);
     g_asked += line;
 }
-extern "C" __declspec(dllexport) const char* typeSession(bool lost) {
+extern "C" __declspec(dllexport) const char* typeSession(bool lost, bool late) {
     g_asked.clear();
-    g_onlyTypes = true;
+    g_onlyTypes = true, g_typesLate = late;
     reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::START))();
     g_onlyTypes = false;
     uint32_t out = 0;
-    reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG))(&out, (1u << 16) | 9);
+    for (uint32_t i : {7u, 8u, 9u})
+        if (i == 9 || late) reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG))(&out, (1u << 16) | i);
     if (lost) g_store.clear(), g_keys.clear();
     reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::PERM))();
     return g_asked.c_str();

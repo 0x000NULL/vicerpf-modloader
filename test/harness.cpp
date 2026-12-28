@@ -308,8 +308,9 @@ static int checkBadExe(const std::wstring& dir, const wchar_t* exe) {
 // harness.exe --types <folder with vicerpf_mods.dll and larp-image-test.dll>: the loader asks the game for a type file (.ztyp)
 // that no archive has, after the game asked for its own, with the index the game gave it. Not for one that replaces the
 // game's, one a later pack has too, a new model, or a file that isn't registered any more. OFF: in a stand-in without the
-// game's request function nothing is asked for, and the log says so.
-static int checkTypes(const std::wstring& dir, bool off) {
+// game's request function nothing is asked for, and the log says so. LATE: the game brings its first type file after the
+// start-up packs, and the new one has to be asked for in that session load already.
+static int checkTypes(const std::wstring& dir, bool off, bool late) {
     const std::wstring folder = dir + sep + L"loose" + sep + L"amod" + sep + L"stream" + sep, log = dir + sep + L"vicerpf_mods.log";
     const wchar_t* const files[] = {L"types_a.ztyp", L"types_new.ztyp", L"types_late.ztyp", L"prop_new.zdr"};
     for (auto f : files)
@@ -328,7 +329,7 @@ static int checkTypes(const std::wstring& dir, bool off) {
     }
     HMODULE game = loader ? LoadLibraryW(image.c_str()) : nullptr;
     if (!game) { printf("FAIL: the loader or the stand-in did not load\n"); return 1; }
-    auto session = reinterpret_cast<const char* (*)(bool)>(GetProcAddress(game, "typeSession"));
+    auto session = reinterpret_cast<const char* (*)(bool, bool)>(GetProcAddress(game, "typeSession"));
     auto dropFiles = reinterpret_cast<void (*)(bool)>(GetProcAddress(game, "dropFiles"));
     auto blindStores = reinterpret_cast<void (*)()>(GetProcAddress(game, "blindStores"));
     // the store's name of the file has its type first. The tag is DLC_ITYP_REQUEST's name64
@@ -338,7 +339,14 @@ static int checkTypes(const std::wstring& dir, bool off) {
         const std::string mid = right ? s.substr(start.size(), s.size() - start.size() - tag.size()) : "";
         return mid.find(':') == std::string::npos ? mid : std::string();
     };
-    const std::string one = session(false), again = session(false);
+    if (late) {
+        const std::string first = session(false, true);
+        for (auto f : files) DeleteFileW((folder + f).c_str());
+        const bool ok = !indexOf(first).empty() && logLines(log, ": asking the game to load it") == 1;
+        printf("%s: with the first type file after the start-up packs, type files asked for: %s\n", ok ? "PASS" : "FAIL", first.c_str());
+        return ok ? 0 : 1;
+    }
+    const std::string one = session(false, false), again = session(false, false);
     if (off) {
         for (auto f : files) DeleteFileW((folder + f).c_str());
         const bool ok = one == "game " && again == "game " && logLines(log, "its type file request 0 found: a new .ztyp isn't loaded by itself") == 1 &&
@@ -347,9 +355,9 @@ static int checkTypes(const std::wstring& dir, bool off) {
         return ok ? 0 : 1;
     }
     dropFiles(false);
-    const std::string dropped = session(false), lost = session(true);
+    const std::string dropped = session(false, false), lost = session(true, false);
     blindStores();
-    const std::string blind = session(false);
+    const std::string blind = session(false, false);
     for (auto f : files) DeleteFileW((folder + f).c_str());
     const bool ok = !indexOf(one).empty() && again == one && !indexOf(dropped).empty() && indexOf(dropped) != indexOf(one) && lost == "game " && blind == "game " &&
                     logLines(log, "the step for permanent type files at ") == 1 && logLines(log, "types_new.ztyp: asking the game to load it") == 3 &&
@@ -1049,8 +1057,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
-    if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false);
-    if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true);
+    if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false, false);
+    if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true, false);
+    if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
     if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3]);
     std::wstring dir = argv[1];

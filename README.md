@@ -516,7 +516,8 @@ DLL named `victory-image-test.dll`. What it checks:
   after the game asked for its own. It has to do so again at a second load, and with the new index after the game dropped its
   files. A `.ztyp` that replaces the game's, one a later pack has too, a new model and a file that isn't registered any more
   must not be asked for. With `--types-off`, the stand-in has no such request function: nothing is asked for and the log
-  says so
+  says so. With `--types-late`, the first `.ztyp` of the game comes after the start-up packs, and the new one has to be
+  asked for in that load already
 - with `--patch`, reads of a patched file at every offset and length, one after another and through a reopened handle,
   have to give the new bytes. The file on disk and a file without a patch have to stay as they are, and a patch that
   overlaps another, was made for other bytes or isn't a patch file has to be refused. So has one whose compressed block is
