@@ -350,7 +350,8 @@ static void putPatch(const std::wstring& path, const std::string& text, uint64_t
 // directory are cleared in memory, so the loader has to know it by its .pdb's name and read the import slots from the .exe
 // on the command line. Other threads run while the loader hooks. The rebuilt and the loose file have to be read, and an
 // image that is mapped later must not be hooked as well. An open straight through Windows' CreateFileW, as such a layer's
-// DirectStorage makes, has to give the rebuilt file too, and the new bytes of a patched one, unless it can write.
+// DirectStorage makes, has to give the rebuilt file too, also one whose folder the game doesn't have, and the new bytes of a
+// patched one, unless it can write.
 static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     const std::wstring added = L"added" + sep + L"new.rpf", g = L"G:" + sep, own = dir + sep + L"game" + sep + L"other.rpf";
     const std::wstring loose = dir + sep + L"loose" + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt";
@@ -390,7 +391,7 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     const std::string a = first(open((g + L"common.rpf").c_str())), b = first(open((g + L"other.rpf").c_str())), n = first(open((g + added).c_str()));
     auto windows = reinterpret_cast<decltype(&CreateFileW)>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CreateFileW"));
     auto direct = [&](const std::wstring& path, DWORD access = GENERIC_READ) { return first(windows(path.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)); };
-    const std::string da = direct(dir + sep + L"game" + sep + L"common.rpf"), db = direct(own);
+    const std::string da = direct(dir + sep + L"game" + sep + L"common.rpf"), db = direct(own), dn = direct(dir + sep + L"game" + sep + added);
     const std::string pt = first(open((g + L"ranges.rpf").c_str())), pw = direct(ranges), pe = direct(ranges, GENERIC_READ | GENERIC_WRITE);
     const bool patchOk = pt == "0123xyz789" && pw == "0123xyz789" && pe == "0123456789";
     std::string wrong;
@@ -407,10 +408,10 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     const int images = logLines(log, "game image at "), said = logLines(log, "the game was mapped before the mods were loaded"),
               sent = logLines(log, "open (Windows) "), reads = logLines(log, "common.rpf 0x0 +0xF");  // the title's open and the direct one
     const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty() && strcmp(lv, "LOOSE-A") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
-                    da == "MOD" && db == "OTHER" && sent == 1 && reads == 2 && patchOk && later && goOn && images == 1 && said == 1;
+                    da == "MOD" && db == "OTHER" && dn == "ADDED" && sent == 2 && reads == 2 && patchOk && later && goOn && images == 1 && said == 1;
     printf("%s: with the title mapped before the loader, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s, "
-           "a loose file read %s, one no mod has %s, straight through Windows %s and %s (%d sent on, %d reads logged), a patched file read %s, straight through Windows %s, for writing too %s, images hooked %d, the other threads %s\n",
-           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, da.c_str(), db.c_str(), sent, reads, pt.c_str(), pw.c_str(), pe.c_str(), images, goOn ? "went on" : "STOPPED");
+           "a loose file read %s, one no mod has %s, straight through Windows %s, %s and %s (%d sent on, %d reads logged), a patched file read %s, straight through Windows %s, for writing too %s, images hooked %d, the other threads %s\n",
+           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, da.c_str(), db.c_str(), dn.c_str(), sent, reads, pt.c_str(), pw.c_str(), pe.c_str(), images, goOn ? "went on" : "STOPPED");
     return ok ? 0 : 1;
 }
 
