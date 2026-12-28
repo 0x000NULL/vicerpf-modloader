@@ -266,12 +266,12 @@ new ones, so that happens in every session. A cache folder of its own for the pa
 
 In the game (1.0.2.1 under VODKA, 2026-12-23): four ranges of `levels.rpf`, in `water.zmt` and `carparks.zmt`, were all
 used, with the game's own blocks of three of them in the cache. A read-only scan of the game's memory found the new values
-and none of the old. Under larp (2026-12-25) one patch of `water.zmt` was used, see
-[What's been run](#whats-been-run). The check of compressed blocks is newer than both runs and hasn't been run in the game
-yet.
+and none of the old. Under larp (2026-12-25 and 2026-12-27) one patch of `water.zmt` was used, see
+[What's been run](#whats-been-run). The check of compressed blocks is in v0.2.8. In the run of 2026-12-27 it checked that
+patch and let it through. No patch that it refuses has been tried in the game yet.
 
-`makepatch.py` was changed after both runs. The way it now fills a compressed block to the exact size has only been checked
-offline. No patch it made that way has been run in the game yet.
+`makepatch.py` was changed after the patches for these runs were made. The way it now fills a compressed block to the exact
+size has only been checked offline. No patch it made that way has been run in the game yet.
 
 ## For plugins
 
@@ -395,7 +395,7 @@ file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --ga
 
 ## What's been run
 
-All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next six under larp, then
+All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next seven under larp, then
 two under Coroq and two under larp-more-better. The larp-more-better ones are the contributor's, the others are ours.
 
 - 2026-12-01: a rebuilt archive with one changed ordinary file (`data\version.txt`) loaded. The details are below.
@@ -429,6 +429,10 @@ two under Coroq and two under larp-more-better. The larp-more-better ones are th
 - 2026-12-25, under larp, on a copied save: v0.2.7 with the change for a hooked `RegisterStreamingFile`, one start. Two
   plugins of our own hooked the function too, one before the loader and one after it. One new model and one replaced one
   from `loose` were registered, and the new one spawned. The game's own model did too.
+- 2026-12-27, under larp, on a copied save: the signed v0.2.8, one start. The patch file was the one
+  of 2026-12-25. The log said one compressed block was checked, and the game gave 35.691 for the changed height and its
+  own for five others. One new and one replaced prop from `loose` spawned, with one plugin's hook below the loader's and one
+  on top of it.
 - 2026-12-25, under Coroq 1.5.1, built from its source: the same loader and the same loose file. There were three starts:
   without the loader, with the loader alone, and with the loader and ViceHook. With the loader the game opened the loose
   file and had the changed height, both times. It closed normally each time. The loader and the `loose` folder were in
