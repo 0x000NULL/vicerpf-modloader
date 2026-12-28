@@ -1328,6 +1328,20 @@ const uint16_t kRegisterOne[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48,
 // caller. The cars are read after it returns, and a car whose model isn't registered then is dropped without a message.
 const uint16_t kStartupSets[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0xE8, X, X, X, X, 0xE8, X, X, X, X, 0xE8, X, X, X, X,
                                  0x48, 0x8D, 0x0D};
+// The step of a session load that asks for the game's permanent type files (.ztyp, data file type 3: the constant at the
+// end, the only difference from a function of another type). No arguments, one caller, after the archives are registered.
+// The game waits for what is asked here a few steps later.
+const uint16_t kPermanentTypes[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x48, 0x01, 0x00, 0x00,
+                                    0x48, 0x8B, 0x35, X, X, X, X, 0x48, 0x8D, 0xBC, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x31, 0xD2, 0x45, 0x31, 0xC0,
+                                    0x31, 0xDB, 0x48, 0x89, 0xF9, 0xE8, X, X, X, X, 0xC5, 0xF8, 0x57, 0xC0,
+                                    0x48, 0xB8, 0x03, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+// What the game calls for an archive's .ztyp with the tag DLC_ITYP_REQUEST: (unused, unused, TypeFileTag*). It marks the file
+// as one to keep, so its models stay when the file is let go of, and asks for it. The file has to be registered: it writes
+// to the file's place without a check. At kTypesFirstAt it reads the first streaming index of the type files.
+const uint16_t kTypeTag[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x41, 0x8B, 0x50, 0x0C, 0x48, 0x8D, 0x74, 0x24, 0x2C, 0x4C, 0x89, 0xC7,
+                             0x48, 0x89, 0xF1, 0xE8, X, X, X, X, 0x8B, 0x36, 0x8B, 0x0D, X, X, X, X, 0x8B, 0x15, X, X, X, X, 0x4C, 0x8D, 0x44, 0x24, 0x28};
+constexpr size_t kTypesFirstAt = 31;
+constexpr uint64_t kKeepTypes = 0x671EA456BA67AFB2;  // DLC_ITYP_REQUEST
 // a collection's virtual functions (fiCollection), by vtable offset
 constexpr int kEntryIndex = 0x2A8 / 8, kHash32 = 0x2B0 / 8, kHash64 = 0x2B8 / 8, kFileType = 0x2C0 / 8, kIsResource = 0x308 / 8,
               kCollectionId = 0x3D0 / 8;
@@ -1360,10 +1374,16 @@ using RegisterFn = uint32_t* (*)(uint32_t*, uint32_t);
 using CollectionFn = void* (*)(void*, uint32_t);
 using StartupFn = uint64_t (*)();
 using StoreFn = void* (*)(uint32_t);
+struct TypeFileTag { uint64_t tag; uint32_t unused, index; };  // index: the file's streaming index
+using PermanentTypesFn = void (*)();
+using TypeTagFn = void (*)(void*, void*, const TypeFileTag*);
 RegisterFn g_register = nullptr;
 StartupFn g_startupSets = nullptr;
 CollectionFn g_collection = nullptr;
 StoreFn g_storeOf = nullptr;
+PermanentTypesFn g_permanentTypes = nullptr;
+TypeTagFn g_typeTag = nullptr;
+const uint32_t* g_typesFirst = nullptr;  // the first streaming index of the type files (.ztyp)
 bool g_asksResource = false;  // the title has the "is this a resource" function where the loader calls it
 std::atomic<bool> g_inStartup{false};  // the start-up packs' function is running
 void** g_registry = nullptr;
@@ -1513,6 +1533,27 @@ uint64_t hkStartupSets() {
     return r;
 }
 
+// A type file (.ztyp) no archive has: nothing in the game asks for it, so its models would stay unknown. The loader asks for it
+// where the game asks for its own permanent ones, at every session load as the game does. One that an archive has too is left to
+// the game. A file is only asked for when it's in its place in the type files' store: the index is the store's first plus the
+// place, which also leaves out every other kind of file. The game's function is called without g_streamLock.
+void hkPermanentTypes() {
+    g_permanentTypes();
+    std::vector<uint32_t> ask;
+    {
+        std::lock_guard<std::mutex> lock(g_streamLock);
+        for (auto& f : g_stream) {
+            if (!f.ready || !f.added || f.stock || !stillRegistered(f) || f.index - *g_typesFirst != f.slot) continue;
+            ask.push_back(f.index);
+            logf(L"stream %s: asking the game to load it and keep its models (streaming index %08X)", f.file.c_str(), f.index);
+        }
+    }
+    for (uint32_t index : ask) {
+        const TypeFileTag tag{kKeepTypes, 0, index};
+        g_typeTag(nullptr, nullptr, &tag);
+    }
+}
+
 uint32_t* hkRegister(uint32_t* out, uint32_t handle) {
     std::call_once(g_streamOnce, streamPrepare);
     uint32_t type = 0xFF;
@@ -1651,6 +1692,22 @@ std::vector<DWORD> findHookedRegister(const uint8_t* base) {
     return out;
 }
 
+// Finds the two functions that hkPermanentTypes needs and hooks the first. Only with a loose .ztyp, so nothing changes without one.
+void hookTypes(uint8_t* base) {
+    bool any = false;
+    for (auto& f : g_stream) any = any || (f.path8.size() > 5 && _stricmp(f.path8.c_str() + f.path8.size() - 5, ".ztyp") == 0);
+    if (!any) return;
+    auto step = findMasked(base, kPermanentTypes, sizeof kPermanentTypes / 2), tag = findMasked(base, kTypeTag, sizeof kTypeTag / 2);
+    if (step.size() != 1 || tag.size() != 1 || !g_storeOf) {
+        logf(L"stream: the game's step for permanent type files %zu found, its type file request %zu found: a new .ztyp isn't loaded by itself",
+             step.size(), tag.size());
+        return;
+    }
+    g_typeTag = reinterpret_cast<TypeTagFn>(base + tag[0]);
+    g_typesFirst = reinterpret_cast<const uint32_t*>(ripTarget(base + tag[0] + kTypesFirstAt, 6));
+    hook(base + step[0], reinterpret_cast<void*>(&hkPermanentTypes), &g_permanentTypes, L"the step for permanent type files");
+}
+
 // Finds RegisterStreamingFile, the collections' registry and lookup, and the raw streamer, and hooks the first. Only
 // with loose streamed files; a piece not found turns them off, and the log says which. session_startup_change_sets is
 // hooked too; without it new files only come in by the kQuietMs rule, too late for a car's model.
@@ -1681,6 +1738,7 @@ void hookStreams(uint8_t* base) {
     auto sets = findMasked(base, kStartupSets, sizeof kStartupSets / 2);
     if (sets.size() == 1) hook(base + sets[0], reinterpret_cast<void*>(&hkStartupSets), &g_startupSets, L"the start-up packs' function");
     else logf(L"stream: the start-up packs' function %zu found: a new model comes too late for a new car", sets.size());
+    hookTypes(base);
 }
 
 // N bytes at OFFSET of FILE, or none when they can't all be read. SIZE: the file's.

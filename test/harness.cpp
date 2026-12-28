@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <thread>
@@ -191,22 +193,26 @@ static int checkTitle(const std::wstring& dir, const wchar_t* exe) {
     std::wstring streamed = dir + sep + L"loose" + sep + L"amod" + sep + L"stream" + sep + L"prop_a.zdr";
     put(file, "LOOSE-A");
     put(streamed, "STREAM");
+    const std::wstring types = dir + sep + L"loose" + sep + L"amod" + sep + L"stream" + sep + L"types_new.ztyp";
+    put(types, "STREAM");
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     HMODULE title = LoadLibraryW(copy.c_str());
     DeleteFileW(file.c_str());
     DeleteFileW(streamed.c_str());
+    DeleteFileW(types.c_str());
     if (!title) { printf("FAIL: the title did not map (error %lu)\n", GetLastError()); return 1; }
     std::wstring log = dir + sep + L"vicerpf_mods.log";
     bool found = logLines(log, "loose files: GetDevice 1 found, local device ") == 1 && logLines(log, "FixName 1 found, 4 vtable candidates") == 1;
     bool vtable = logLines(log, "fiDeviceRelative vtable: ") == 1 && logLines(log, "fiDeviceRelative vtable: 0000000000000000") == 0;
     bool hooked = logLines(log, "GetDevice at ") == 1 && logLines(log, "RegisterStreamingFile at ") == 1 &&
-                  logLines(log, "the start-up packs' function at ") == 1 && logLines(log, ": MH_OK") >= 4;
+                  logLines(log, "the start-up packs' function at ") == 1 && logLines(log, "the step for permanent type files at ") == 1 &&
+                  logLines(log, ": MH_OK") >= 5;
     bool streams = logLines(log, "stream: RegisterStreamingFile 1 found, the one-file registration 1 found") == 1;
     bool store = logLines(log, "the stores' lookup was not found") == 0 && logLines(log, "the resource check was not found") == 0;
     streams = streams && store;
     bool ok = found && vtable && hooked && streams;
     printf("%s: in the title, GetDevice, the local device and FixName %s, fiDeviceRelative's vtable %s, the streaming functions %s, "
-           "GetDevice, RegisterStreamingFile and the start-up packs' function %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
+           "GetDevice, RegisterStreamingFile, the start-up packs' function and the step for permanent type files %s\n", ok ? "PASS" : "FAIL", found ? "found" : "NOT found", vtable ? "picked" : "NOT picked",
            streams ? "found" : "NOT found", hooked ? "hooked" : "NOT hooked");
     return ok ? 0 : 1;
 }
@@ -296,6 +302,61 @@ static int checkBadExe(const std::wstring& dir, const wchar_t* exe) {
     bool said = logLines(log, "the executable's headers do not read: nothing hooked") == 1;
     bool ok = a == "ORIG" && said;
     printf("%s: with a damaged .exe, the game ran, common.rpf read %s, the log %s\n", ok ? "PASS" : "FAIL", a.c_str(), said ? "says nothing was hooked" : "does NOT say nothing was hooked");
+    return ok ? 0 : 1;
+}
+
+// harness.exe --types <folder with vicerpf_mods.dll and larp-image-test.dll>: the loader asks the game for a type file (.ztyp)
+// that no archive has, after the game asked for its own, with the index the game gave it. Not for one that replaces the
+// game's, one a later pack has too, a new model, or a file that isn't registered any more. OFF: in a stand-in without the
+// game's request function nothing is asked for, and the log says so.
+static int checkTypes(const std::wstring& dir, bool off) {
+    const std::wstring folder = dir + sep + L"loose" + sep + L"amod" + sep + L"stream" + sep, log = dir + sep + L"vicerpf_mods.log";
+    const wchar_t* const files[] = {L"types_a.ztyp", L"types_new.ztyp", L"types_late.ztyp", L"prop_new.zdr"};
+    for (auto f : files)
+        if (!put(folder + f, "STREAM")) { printf("FAIL: could not write %S\n", f); return 1; }
+    HMODULE loader = LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str());
+    std::wstring image = dir + sep + L"larp-image-test.dll";
+    if (off) {  // a copy whose request function has another byte
+        std::ifstream in(image.c_str(), std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string tag("\x41\x56\x56\x57\x53\x48\x83\xEC\x48\x41\x8B\x50\x0C\x48\x8D\x74\x24\x2C", 18);
+        const size_t at = bytes.find(tag);
+        if (at == std::string::npos || bytes.find(tag, at + 1) != std::string::npos) { printf("FAIL: the stand-in's request function isn't there once\n"); return 1; }
+        bytes[at + 8] = 0x40;
+        image = dir + sep + L"game" + sep + L"larp-image-off.dll";
+        if (!put(image, bytes)) { printf("FAIL: could not write the stand-in's copy\n"); return 1; }
+    }
+    HMODULE game = loader ? LoadLibraryW(image.c_str()) : nullptr;
+    if (!game) { printf("FAIL: the loader or the stand-in did not load\n"); return 1; }
+    auto session = reinterpret_cast<const char* (*)(bool)>(GetProcAddress(game, "typeSession"));
+    auto dropFiles = reinterpret_cast<void (*)(bool)>(GetProcAddress(game, "dropFiles"));
+    auto blindStores = reinterpret_cast<void (*)()>(GetProcAddress(game, "blindStores"));
+    // the store's name of the file has its type first. The tag is DLC_ITYP_REQUEST's name64
+    const std::string start = "game 8types_new:", tag = ":671EA456BA67AFB2 ";
+    auto indexOf = [&](const std::string& s) {  // the index in the one request wanted, or nothing
+        const bool right = s.size() > start.size() + tag.size() && s.compare(0, start.size(), start) == 0 && s.compare(s.size() - tag.size(), tag.size(), tag) == 0;
+        const std::string mid = right ? s.substr(start.size(), s.size() - start.size() - tag.size()) : "";
+        return mid.find(':') == std::string::npos ? mid : std::string();
+    };
+    const std::string one = session(false), again = session(false);
+    if (off) {
+        for (auto f : files) DeleteFileW((folder + f).c_str());
+        const bool ok = one == "game " && again == "game " && logLines(log, "its type file request 0 found: a new .ztyp isn't loaded by itself") == 1 &&
+                        logLines(log, ": asking the game to load it") == 0 && logLines(log, "types_new.ztyp: added") == 1;
+        printf("%s: without the game's request function, type files asked for: %s\n", ok ? "PASS" : "FAIL", one.c_str());
+        return ok ? 0 : 1;
+    }
+    dropFiles(false);
+    const std::string dropped = session(false), lost = session(true);
+    blindStores();
+    const std::string blind = session(false);
+    for (auto f : files) DeleteFileW((folder + f).c_str());
+    const bool ok = !indexOf(one).empty() && again == one && !indexOf(dropped).empty() && indexOf(dropped) != indexOf(one) && lost == "game " && blind == "game " &&
+                    logLines(log, "the step for permanent type files at ") == 1 && logLines(log, "types_new.ztyp: asking the game to load it") == 3 &&
+                    logLines(log, ": asking the game to load it") == 3 && logLines(log, "types_new.ztyp: added") >= 2 && logLines(log, "types_late.ztyp: added") >= 2 &&
+                    logLines(log, "prop_new.zdr: added") >= 2 && logLines(log, "types_a.ztyp: replaces the game's") == 1;
+    printf("%s: type files asked for: %s; at a second load %s; after the game dropped its files %s; when it dropped them just before %s; "
+           "with stores that answer for no name %s\n", ok ? "PASS" : "FAIL", one.c_str(), again.c_str(), dropped.c_str(), lost.c_str(), blind.c_str());
     return ok ? 0 : 1;
 }
 
@@ -988,6 +1049,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false);
+    if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
     if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3]);
     std::wstring dir = argv[1];

@@ -54,9 +54,12 @@ extern "C" __declspec(dllexport) const unsigned char* sigSwitch() { return g_sig
 //   to registerImpl; its calls of the store's functions, where the game has them, never run; its registry; the one-file
 //   registration's first bytes, with the raw streamer's global (RAWPTR, filled by DllMain), never run
 // - session_startup_change_sets' first 27 bytes, runnable, then a jump to startupImpl
+// - the step for permanent type files (its first 63 bytes, then a jump to permanentImpl), a function that differs from it in
+//   the data file type alone, as the game has one, and the type file request (48 bytes, then a jump to typeTagImpl), runnable
 namespace code {
 constexpr int GD = 0, STUB = 80, LOCAL = 88, CTOR = 112, NAME62 = 160, FIX = 168, ATTR45 = 216, VT = 232, REG = VT + 81 * 8,
-              GETCOLL = REG + 256, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, START = RAWPTR + 8, GETSTORE = START + 56, SIZE = GETSTORE + 16;
+              GETCOLL = REG + 256, REGISTRY = GETCOLL + 16, ONE = REGISTRY + 8, RAWPTR = ONE + 56, START = RAWPTR + 8, GETSTORE = START + 56, PERM = GETSTORE + 16,
+              PERM2 = PERM + 104, TAG = PERM2 + 104, TYPES = TAG + 80, SIZE = TYPES + 8;
 struct Block { unsigned char b[SIZE]; };
 constexpr void put(Block& c, int at, std::initializer_list<int> bytes) {
     for (int v : bytes) c.b[at++] = static_cast<unsigned char>(v);
@@ -110,6 +113,24 @@ constexpr Block build() {
     put(c, START, {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D,
                    0x0D, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: startupImpl, at START + 41
     for (int at : {10, 15, 20}) rel(c, START + at, STUB);
+    for (int at : {PERM, PERM2}) {
+        put(c, at, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x48, 0x01, 0x00, 0x00,
+                    0x48, 0x8B, 0x35, 0, 0, 0, 0, 0x48, 0x8D, 0xBC, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x31, 0xD2, 0x45, 0x31, 0xC0,
+                    0x31, 0xDB, 0x48, 0x89, 0xF9, 0xE8, 0, 0, 0, 0, 0xC5, 0xF8, 0x57, 0xC0,
+                    0x48, 0xB8, at == PERM ? 0x03 : 0xDB, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                    0x48, 0x81, 0xC4, 0x48, 0x01, 0x00, 0x00, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F,  // stack back
+                    0xFF, 0x25, 0, 0, 0, 0});  // jmp [rip]: permanentImpl, at PERM + 88
+        rel(c, at + 22, REGISTRY);
+        rel(c, at + 45, STUB);
+    }
+    put(c, TAG, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x41, 0x8B, 0x50, 0x0C, 0x48, 0x8D, 0x74, 0x24, 0x2C, 0x4C, 0x89, 0xC7,
+                 0x48, 0x89, 0xF1, 0xE8, 0, 0, 0, 0, 0x8B, 0x36, 0x8B, 0x0D, 0, 0, 0, 0, 0x8B, 0x15, 0, 0, 0, 0, 0x4C, 0x8D, 0x44, 0x24, 0x28,
+                 0x49, 0x89, 0xF8, 0x48, 0x83, 0xC4, 0x48, 0x5B, 0x5F, 0x5E, 0x41, 0x5E,  // r8 and the stack back
+                 0xFF, 0x25, 0, 0, 0, 0});                                                // jmp [rip]: typeTagImpl, at TAG + 66
+    rel(c, TAG + 25, STUB);
+    rel(c, TAG + 33, TYPES);
+    rel(c, TAG + 39, TYPES + 4);
+    put(c, TYPES, {0, 0, 8, 0, 8, 0, 0, 0});  // the type files' first streaming index, firstOf(8), and their type
     return c;
 }
 constexpr Block kBlock = build();
@@ -123,7 +144,7 @@ __attribute__((section(".text"), used)) const code::Block g_code = code::kBlock;
 #endif
 
 // Streaming: the archive's files (collection 1) and the raw streamer's (collection 0, the loose files the loader gives
-// it). A file's type is its extension's (zdr 5, ztd 6, zld 7), its hash the joaat of its name without the extension.
+// it). A file's type is its extension's (zdr 5, ztd 6, zld 7, ztyp 8), its hash the joaat of its name without the extension.
 // prop_ver and prop_res are resources of version 0x1F, the one the models' store reads; the rest are plain files. Type 7
 // has no store until the second registerArchive, and the archive has prop_twice only from then on. A name the store has
 // already keeps its first index, and the second handle is dropped (= in the list). An index is the type's first one plus the
@@ -134,8 +155,10 @@ struct FakeCollection {
 };
 static void* g_collectionVt[128];
 static FakeCollection g_archive{g_collectionVt, 1}, g_raw{g_collectionVt, 0};
-static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd", "prop_ver.zdr", "prop_res.zdr", "late_d.zld", "prop_twice.zdr"};
-constexpr uint32_t kArchiveCount = sizeof kArchiveFiles / sizeof kArchiveFiles[0], kStoreVersion = 0x1F;
+// The files after prop_twice are only registered by typeSession.
+static const char* const kArchiveFiles[] = {"prop_a.zdr", "prop_b.zdr", "tex_c.ztd", "prop_ver.zdr", "prop_res.zdr", "late_d.zld", "prop_twice.zdr",
+                                            "types_a.ztyp", "types_b.ztyp", "types_late.ztyp"};
+constexpr uint32_t kFileCount = sizeof kArchiveFiles / sizeof kArchiveFiles[0], kArchiveCount = 7, kStoreVersion = 0x1F;
 static std::vector<std::string> g_rawFiles;
 static std::string g_registered;
 static int g_registerCount, g_passes;
@@ -145,7 +168,7 @@ static bool g_fewer;  // the archive comes without prop_a and prop_twice
 
 static std::string fileOf(FakeCollection* c, uint32_t handle) {
     uint32_t i = handle & 0xFFFF;
-    if (c == &g_archive) return i < kArchiveCount ? kArchiveFiles[i] : "";
+    if (c == &g_archive) return i < kFileCount ? kArchiveFiles[i] : "";
     return i < g_rawFiles.size() ? g_rawFiles[i] : "";
 }
 static std::string stemOf(std::string f) {
@@ -180,7 +203,7 @@ extern "C" uint64_t collHash64(FakeCollection* c, uint32_t handle) {  // FNV-1a 
 extern "C" uint32_t collType(FakeCollection* c, uint32_t handle) {
     std::string f = fileOf(c, handle);
     const std::string ext = f.size() > 4 ? f.substr(f.size() - 4) : "";
-    return ext == ".zdr" ? 5 : ext == ".ztd" ? 6 : ext == ".zld" ? 7 : 0xFF;
+    return ext == ".zdr" ? 5 : ext == ".ztd" ? 6 : ext == ".zld" ? 7 : ext == "ztyp" ? 8 : 0xFF;
 }
 // The version of a resource, the low 4 bits of its two size words, or -1 for a plain file (no RSC8, or version byte 0)
 static int versionOf(FakeCollection* c, uint32_t handle) {
@@ -210,8 +233,8 @@ struct StoreKey {
     uint64_t key;
 };
 static void* g_storeVt[32];
-static FakeStore g_stores[] = {{g_storeVt, 5}, {g_storeVt, 6}, {g_storeVt, 7}};
-extern "C" void* getStoreImpl(uint32_t type) { return type < 5 || type > 7 || (type == 7 && g_passes < 2) ? nullptr : &g_stores[type - 5]; }
+static FakeStore g_stores[] = {{g_storeVt, 5}, {g_storeVt, 6}, {g_storeVt, 7}, {g_storeVt, 8}};
+extern "C" void* getStoreImpl(uint32_t type) { return type < 5 || type > 8 || (type == 7 && g_passes < 2) ? nullptr : &g_stores[type - 5]; }
 extern "C" bool storeWide(FakeStore* s) { return s->type == 5; }
 static std::map<std::pair<uint32_t, uint64_t>, uint32_t> g_keys;  // type and key: the index
 static bool g_blind;  // the stores answer for no name, as the game's archive store does
@@ -267,7 +290,14 @@ extern "C" __declspec(dllexport) const char* registerArchive() {
 
 // The start-up packs' function: the archive's files registered inside it, and what the loader adds once it is back. The
 // first time there is a pause of more than 2 s between two of them, as on a slow disk.
+static bool g_onlyTypes;  // typeSession's packs: a model, so a new one can be added, and two type files
 extern "C" void startupImpl() {
+    if (g_onlyTypes) {
+        auto reg = reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG));
+        uint32_t out = 0;
+        for (uint32_t i : {1u, 7u, 8u}) reg(&out, (1u << 16) | i);
+        return;
+    }
     g_slowPacks = !g_passes;
     registerArchive();
     g_slowPacks = false;
@@ -275,6 +305,31 @@ extern "C" void startupImpl() {
 extern "C" __declspec(dllexport) const char* startupSets() {
     reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::START))();
     return g_registered.c_str();
+}
+
+// A session load as far as the type files: the start-up packs, a later pack with types_late, then the step for permanent type
+// files. Gives what was asked for, in order: "game" for the step's own, and each file as name:index:tag. LOST: the stores drop
+// every file before that step.
+static std::string g_asked;
+extern "C" void permanentImpl() { g_asked += "game "; }
+struct TypeFileTag { uint64_t tag; uint32_t unused, index; };
+extern "C" void typeTagImpl(void*, void*, const TypeFileTag* t) {
+    std::string name = "?";  // the game would write to an address that isn't there
+    for (auto& f : g_store) if (f.second == t->index) name = f.first;
+    char line[96];
+    snprintf(line, sizeof line, "%s:%X:%llX ", name.c_str(), t->index, t->tag);
+    g_asked += line;
+}
+extern "C" __declspec(dllexport) const char* typeSession(bool lost) {
+    g_asked.clear();
+    g_onlyTypes = true;
+    reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::START))();
+    g_onlyTypes = false;
+    uint32_t out = 0;
+    reinterpret_cast<uint32_t* (*)(uint32_t*, uint32_t)>(const_cast<unsigned char*>(g_code.b + code::REG))(&out, (1u << 16) | 9);
+    if (lost) g_store.clear(), g_keys.clear();
+    reinterpret_cast<void (*)()>(const_cast<unsigned char*>(g_code.b + code::PERM))();
+    return g_asked.c_str();
 }
 
 static char g_archiveDevice[16];  // what GetDevice gives for a path no loose file has: the game's own archive
@@ -323,6 +378,11 @@ static void fill() {
     memcpy(b + code::GETCOLL + 6, &collImpl, 8);
     void* startImpl = reinterpret_cast<void*>(&startupImpl);
     memcpy(b + code::START + 41, &startImpl, 8);
+    void* permImpl = reinterpret_cast<void*>(&permanentImpl);
+    memcpy(b + code::PERM + 88, &permImpl, 8);
+    memcpy(b + code::PERM2 + 88, &permImpl, 8);
+    void* tagImpl = reinterpret_cast<void*>(&typeTagImpl);
+    memcpy(b + code::TAG + 66, &tagImpl, 8);
     void* raw = &g_raw;
     memcpy(b + code::RAWPTR, &raw, 8);
     g_collectionVt[0x2A8 / 8] = reinterpret_cast<void*>(&collEntryIndex);

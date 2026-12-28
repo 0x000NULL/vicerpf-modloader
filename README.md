@@ -189,6 +189,13 @@ brings that file. For this the start-up packs' function and the lookup of the ga
 log says so if one wasn't. In the game (under larp, 2026-12-22 and 2026-12-23) new cars spawned
 and drove, also after a save was loaded. The game kept the loose files in the load whose log we checked, so putting
 dropped files back has only been seen in the test harness.
+Nothing in the game asks for an archetype file that no archive has. So when a session loads, right after the game asks for
+its own permanent `.ztyp` files, the loader asks for each new loose one the same way and tells the game to keep its
+models. The log says `asking the game to load it`. It does this at every session load, as the game does, and leaves out a
+`.ztyp` that replaces one of the game's. The two functions are found by pattern. If one isn't found, the log says
+`a new .ztyp isn't loaded by itself` and the rest works as before. This has only been tried in the test harness, not in
+the game yet. It is for props and other models you spawn by name. A map in a pack that needs an archetype file wants it in
+the same pack.
 Streamed files are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,
@@ -505,6 +512,11 @@ DLL named `victory-image-test.dll`. What it checks:
 - with `--twice`, a second copy of the loader is loaded under another name: it has to do nothing and say so in
   `vicerpf_mods-second-copy.log`, the first copy's log has to keep its start, and `common.rpf` has to read the
   rebuilt copy
+- with `--types`, the stand-in loads a session, and the loader has to ask it for the one new `.ztyp`, with its streaming index,
+  after the game asked for its own. It has to do so again at a second load, and with the new index after the game dropped its
+  files. A `.ztyp` that replaces the game's, one a later pack has too, a new model and a file that isn't registered any more
+  must not be asked for. With `--types-off`, the stand-in has no such request function: nothing is asked for and the log
+  says so
 - with `--patch`, reads of a patched file at every offset and length, one after another and through a reopened handle,
   have to give the new bytes. The file on disk and a file without a patch have to stay as they are, and a patch that
   overlaps another, was made for other bytes or isn't a patch file has to be refused. So has one whose compressed block is
