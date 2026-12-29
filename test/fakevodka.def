@@ -3,3 +3,4 @@ EXPORTS
     CreateFileW=fakeCreateFileW
     GetFileAttributesW=fakeAttributesW
     GetFileAttributesExW=fakeAttributesExW
+    lockedOpen

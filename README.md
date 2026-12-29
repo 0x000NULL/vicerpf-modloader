@@ -18,8 +18,8 @@ Layers it has run under in the game (Xbox 1.0.2.1):
 - larp-more-better: 2026-12-25 (0.8.1, a rebuilt `data.rpf` and two loose archives read, no failed reads) and
   2026-12-26 (the same with 26 patches over all of `common.rpf`). The contributor of this support ran both, we haven't.
   v0.2.7 reads loose archives there, but a rebuilt one stops the title before its start screen. On 0.9.1 a
-  rebuilt one stops the title on an assertion with v0.2.8, the contributor says. v0.2.9 has a change for 0.9.1. Nobody
-  had run it on 0.9.1 yet when v0.2.9 came out.
+  rebuilt one stops the title on an assertion with v0.2.8, the contributor says. v0.2.10 has a change for 0.9.1. Nobody
+  had run it on 0.9.1 yet when v0.2.10 came out.
 
 darner, foxhound, GIMZZY's, Nerr and Kelvaroq load the title the same way as VIctory or larp, and the harness checks
 the darner and larp forms on every push, but the loader hasn't been run in the game under them. GIMZZY's build runs
@@ -56,7 +56,7 @@ You can also copy `vicerpf_mods.dll` from a
 | darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set that |
 | VODKA | `mods` next to `vodka.exe` |
 | Coroq | `%LOCALAPPDATA%\Coroq\mods` (v0.2.7 or newer) |
-| larp-more-better | `mods` next to its `bin` folder (v0.2.8 or newer for rebuilt archives on 0.8.1; v0.2.8 stops with one on 0.9.1, and v0.2.9's change for that wasn't run there yet, see [What's been run](#whats-been-run)) |
+| larp-more-better | `mods` next to its `bin` folder (v0.2.8 or newer for rebuilt archives on 0.8.1; v0.2.8 stops with one on 0.9.1, and v0.2.10's change for that wasn't run there yet, see [What's been run](#whats-been-run)) |
 
 Coroq needs v0.2.7 or newer. vicerpf 0.15.0 and newer download one that does, but we haven't tried `mod loader` with
 Coroq's folder.
@@ -332,7 +332,7 @@ The title can also be mapped and bound before the loader is loaded. So the loade
 are in the process already. If one of them has that record, it hooks right away and doesn't wait for a new one. Coroq
 needs this, because it maps the title before it loads the mods. The harness checks this with a stand-in: `harness.exe
 --mapped`. The title can be the process's own exe too. larp-more-better 0.9.1 runs it that way, and a PC build would do
-the same. `harness.exe --own` checks that with a stand-in exe, once in the game folder and once in a folder of its own.
+the same. `harness.exe --own` checks that with a stand-in exe, in the game folder and in a folder of its own.
 
 larp-more-better 0.8.1 maps the title first too, and its DirectStorage opens the archives itself, through Windows'
 `CreateFileW` and not the one the title imports. With the title's hook alone it read the original archive at the
@@ -340,7 +340,12 @@ rebuilt one's offsets: a zlib chunk failed and the title stopped on an assertion
 its own exe, and v0.2.8 didn't cover that. So where the title is there before the mods, Windows' `CreateFileW`
 (kernelbase) is hooked too when there are rebuilt or patched files. It redirects the same paths and follows the handles
 of patched files. Only a path below the game folder counts, so a store of the same name in a pack, or an archive of the
-same name in another folder, is opened itself. The log then says `left alone`, for the first 20. The log names the redirected opens `open (Windows)`. `harness.exe
+same name in another folder, is opened itself. The title's exe doesn't always say which folder that is: 0.9.1 keeps its
+exe in one folder and opens the archives from another. So the loader opens `G:\common.rpf` and `G:\appdata0.rpf` through
+the layer's own `CreateFileW` and looks at which folder they come from. Both have to come from the same one, and the
+log names it (`the layer opens the game's files from`). If they don't, the log says the folder `can't be told`. Then the
+folder of the title's `.exe` on the command line counts, and with none there, opens straight through Windows by a full
+path are left alone. For a path that isn't the game folder's, the log says `left alone`, for the first 20. The log names the redirected opens `open (Windows)`. `harness.exe
 --mapped` checks both. Under Coroq 1.5.1 the rebuilt archive was opened through the title's `CreateFileW`
 only, so this hook redirected nothing there.
 
@@ -457,7 +462,8 @@ two under Coroq and three under larp-more-better. The larp-more-better ones are 
 - Reported on 2026-12-28, under larp-more-better 0.9.1, run by the contributor and not by us: a rebuilt `common.rpf`. v0.2.8 read the
   original file at the rebuilt one's offsets, a DirectStorage request went past the end of the file and the title stopped
   on an assertion. With the contributor's own version of the fix 164 reads came from the rebuilt archive and none failed.
-  The version here, in v0.2.9, matches paths more strictly than theirs. It hadn't been run on 0.9.1 when v0.2.9 came out.
+  Their log also shows the archives being opened from another folder than the one the exe is in. The version here, in
+  v0.2.10, matches paths more strictly than theirs and looks for that folder. It hadn't been run on 0.9.1 when v0.2.10 came out.
 
 For the run of 2026-12-01, with a rebuilt `common.rpf`, the log shows
 

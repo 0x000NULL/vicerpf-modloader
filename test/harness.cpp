@@ -415,10 +415,11 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
 }
 
 // harness.exe --own <folder with vicerpf_mods.dll, own-exe-test.exe and fakevodka.dll>: the title is the process's own
-// executable and is there before the mods. Once it sits in the game folder, and once in a folder of its own with the title's
-// .exe named on its command line. The layer opens the archives straight through Windows' CreateFileW by their full paths,
+// executable and is there before the mods. It sits in the game folder, or in a folder of its own with the title's .exe named
+// on its command line, or there with nothing that names the game folder, as larp-more-better 0.9.1 has it. The layer opens the archives straight through Windows' CreateFileW by their full paths,
 // and has to get the rebuilt ones. A store of the same name in a pack and an archive of the same name in another folder
-// have to be opened themselves, and so has the game's own file when it is opened for writing too.
+// have to be opened themselves, and so has the game's own file when it is opened for writing too. A layer whose folder can't
+// be told gets no rebuilt file from an open straight through Windows. One that holds a lock around such an open must not hang.
 static int checkOwn(const std::wstring& from) {
     const std::wstring root = from + sep + L"own", mods = root + sep + L"mods", game = root + sep + L"game", store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"ttdb_ui.ttpf";
     const std::wstring packStore = L"pack" + sep + L"core_restofworld" + sep + store, g = L"G:" + sep, second = root + sep + L"second" + sep + L"common.rpf";
@@ -427,8 +428,10 @@ static int checkOwn(const std::wstring& from) {
     put(game + sep + L"common.rpf", "ORIG");
     put(game + sep + store, "ORIGUI");
     put(game + sep + packStore, "PACKUI");
+    put(game + sep + L"appdata0.rpf", "APP");
     put(second, "SECOND");
-    put(root + sep + L"bin" + sep + L"x", "");
+    put(root + sep + L"second" + sep + L"appdata0.rpf", "APP2");
+    put(root + sep + L"bin" + sep + L"common.rpf", "BIN");
     bool copied = CopyFileW((from + sep + L"vicerpf_mods.dll").c_str(), (mods + sep + L"vicerpf_mods.dll").c_str(), FALSE) &&
                   CopyFileW((from + sep + L"own-exe-test.exe").c_str(), (game + sep + L"title.exe").c_str(), FALSE);
     for (const std::wstring& at : {game, root + sep + L"bin"})
@@ -436,17 +439,34 @@ static int checkOwn(const std::wstring& from) {
                  CopyFileW((from + sep + L"fakevodka.dll").c_str(), (at + sep + L"fakevodka.dll").c_str(), FALSE);
     if (!copied) { printf("FAIL: could not copy the stand-in (error %lu)\n", GetLastError()); return 1; }
     SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", game.c_str());
-    const struct { std::wstring open; const char* want; } opens[] = {
+    struct Open { std::wstring open; const char* want; };
+    const std::vector<Open> opens = {
         {L"w" + game + sep + L"common.rpf", "MOD"},   {L"w\\\\?\\" + game + sep + L"common.rpf", "MOD"}, {L"t" + g + L"common.rpf", "MOD"},
         {L"w" + game + sep + store, "MODUI"},         {L"w" + game + sep + packStore, "PACKUI"},          {L"t" + g + packStore, "PACKUI"},
-        {L"w" + second, "SECOND"},                    {L"e" + game + sep + L"common.rpf", "ORIG"}};
+        {L"w" + second, "SECOND"},                    {L"e" + game + sep + L"common.rpf", "ORIG"},
+        {L"w" + root + sep + L"bin" + sep + L"common.rpf", "BIN"}};
+    std::vector<Open> titleOpensFirst = opens, locked = opens, unknown = opens;
+    titleOpensFirst.insert(titleOpensFirst.begin(), {L"t" + g + L"appdata0.rpf", "APP"});
+    locked.insert(locked.begin(), {L"l" + game + sep + L"common.rpf", "ORIG"});
+    for (int i : {0, 1}) unknown[i].want = "ORIG";
+    unknown[3].want = "ORIGUI";
+    // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
+    const struct { const char* what; bool apart, named, split; const std::vector<Open>& opens; int sent, alone; const char* line; } cases[] = {
+        {"in the game folder", false, false, false, opens, 3, 4, "the layer opens the game's files from"},
+        {"in another folder than the game, its .exe named", true, true, false, opens, 3, 4, "the layer opens the game's files from"},
+        {"in another folder than the game", true, false, false, opens, 3, 4, "the layer opens the game's files from"},
+        {"in another folder, the title's own open first", true, false, false, titleOpensFirst, 3, 4, "the layer opens the game's files from"},
+        {"in another folder, the layer holding its lock", true, false, false, locked, 3, 5, "the layer didn't say in two seconds"},
+        {"in another folder, the layer's folder not told", true, false, true, unknown, 0, 7, "opens the game's files from can't be told"}};
     int bad = 0;
-    for (const bool apart : {false, true}) {
+    for (auto& c : cases) {
+        const bool apart = c.apart;
+        SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
         const std::wstring exe = (apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = mods + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
-        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (apart ? L"\"" + game + sep + L"title.exe\"" : std::wstring(L"-"));
+        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(L"-"));
         std::string want, got;
-        for (auto& o : opens) {
+        for (auto& o : c.opens) {
             line += L" \"" + o.open + L"\"";
             want += std::string(o.want) + " ";
         }
@@ -465,20 +485,22 @@ static int checkOwn(const std::wstring& from) {
         DWORD n = 0, code = 1;
         while (ReadFile(out, buf, sizeof buf, &n, nullptr) && n) got.append(buf, n);
         CloseHandle(out);
-        WaitForSingleObject(pi.hProcess, 10000);
+        WaitForSingleObject(pi.hProcess, 10000);  // CI's step has a time limit for one that hangs
         GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         got.erase(std::remove(got.begin(), got.end(), '\r'), got.end());
         std::replace(got.begin(), got.end(), '\n', ' ');
-        const int said = logLines(log, "the game is this process's own executable"), sent = logLines(log, "open (Windows) "), alone = logLines(log, "left alone, it is not");
-        // three opens straight through Windows sent on; the pack's store (twice, as the title's own open ends there too) and
-        // the second folder's archive said to be left alone
-        const bool ok = code == 0 && got == want && said == 1 && sent == 6 && alone == 3;
-        printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows logged %d, %d of them left alone, exit %lu\n", ok ? "PASS" : "FAIL",
-               apart ? "in another folder than the game" : "in the game folder", got.c_str(), want.c_str(), sent, alone, code);
+        const int said = logLines(log, "the game is this process's own executable"), all = logLines(log, "open (Windows) "), alone = logLines(log, "left alone, it is not");
+        const int sent = all - alone, folder = logLines(log, c.line);
+        // left alone in each: the pack's store (twice, as the title's own open ends there too) and the archive in the second
+        // folder and in bin
+        const bool ok = code == 0 && got == want && said == 1 && sent == c.sent && alone == c.alone && folder == 1;
+        printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows sent on %d, left alone %d, the line about the folder %d, exit %lu\n", ok ? "PASS" : "FAIL",
+               c.what, got.c_str(), want.c_str(), sent, alone, folder, code);
         bad += !ok;
     }
+    SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", nullptr);
     return bad ? 1 : 0;
 }
 
