@@ -484,6 +484,74 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     return ok ? 0 : 1;
 }
 
+// harness.exe --own <folder with vicerpf_mods.dll, own-exe-test.exe and fakevodka.dll>: the title is the process's own
+// executable and is there before the mods. Once it sits in the game folder, and once in a folder of its own with the title's
+// .exe named on its command line. The layer opens the archives straight through Windows' CreateFileW by their full paths,
+// and has to get the rebuilt ones. A store of the same name in a pack and an archive of the same name in another folder
+// have to be opened themselves, and so has the game's own file when it is opened for writing too.
+static int checkOwn(const std::wstring& from) {
+    const std::wstring root = from + sep + L"own", mods = root + sep + L"mods", game = root + sep + L"game", store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"ttdb_ui.ttpf";
+    const std::wstring packStore = L"pack" + sep + L"core_restofworld" + sep + store, g = L"G:" + sep, second = root + sep + L"second" + sep + L"common.rpf";
+    put(mods + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(mods + sep + L"rpf" + sep + store, "MODUI");
+    put(game + sep + L"common.rpf", "ORIG");
+    put(game + sep + store, "ORIGUI");
+    put(game + sep + packStore, "PACKUI");
+    put(second, "SECOND");
+    put(root + sep + L"bin" + sep + L"x", "");
+    bool copied = CopyFileW((from + sep + L"vicerpf_mods.dll").c_str(), (mods + sep + L"vicerpf_mods.dll").c_str(), FALSE) &&
+                  CopyFileW((from + sep + L"own-exe-test.exe").c_str(), (game + sep + L"title.exe").c_str(), FALSE);
+    for (const std::wstring& at : {game, root + sep + L"bin"})
+        copied = copied && CopyFileW((from + sep + L"own-exe-test.exe").c_str(), (at + sep + L"own.exe").c_str(), FALSE) &&
+                 CopyFileW((from + sep + L"fakevodka.dll").c_str(), (at + sep + L"fakevodka.dll").c_str(), FALSE);
+    if (!copied) { printf("FAIL: could not copy the stand-in (error %lu)\n", GetLastError()); return 1; }
+    SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", game.c_str());
+    const struct { std::wstring open; const char* want; } opens[] = {
+        {L"w" + game + sep + L"common.rpf", "MOD"},   {L"w\\\\?\\" + game + sep + L"common.rpf", "MOD"}, {L"t" + g + L"common.rpf", "MOD"},
+        {L"w" + game + sep + store, "MODUI"},         {L"w" + game + sep + packStore, "PACKUI"},          {L"t" + g + packStore, "PACKUI"},
+        {L"w" + second, "SECOND"},                    {L"e" + game + sep + L"common.rpf", "ORIG"}};
+    int bad = 0;
+    for (const bool apart : {false, true}) {
+        const std::wstring exe = (apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = mods + sep + L"vicerpf_mods.log";
+        DeleteFileW(log.c_str());
+        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (apart ? L"\"" + game + sep + L"title.exe\"" : std::wstring(L"-"));
+        std::string want, got;
+        for (auto& o : opens) {
+            line += L" \"" + o.open + L"\"";
+            want += std::string(o.want) + " ";
+        }
+        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+        HANDLE out = nullptr, in = nullptr;
+        CreatePipe(&out, &in, &sa, 0);
+        SetHandleInformation(out, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = in;
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) { printf("FAIL: the stand-in did not start (error %lu)\n", GetLastError()); return 1; }
+        CloseHandle(in);
+        char buf[512];
+        DWORD n = 0, code = 1;
+        while (ReadFile(out, buf, sizeof buf, &n, nullptr) && n) got.append(buf, n);
+        CloseHandle(out);
+        WaitForSingleObject(pi.hProcess, 10000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        got.erase(std::remove(got.begin(), got.end(), '\r'), got.end());
+        std::replace(got.begin(), got.end(), '\n', ' ');
+        const int said = logLines(log, "the game is this process's own executable"), sent = logLines(log, "open (Windows) "), alone = logLines(log, "left alone, it is not");
+        // three opens straight through Windows sent on; the pack's store (twice, as the title's own open ends there too) and
+        // the second folder's archive said to be left alone
+        const bool ok = code == 0 && got == want && said == 1 && sent == 6 && alone == 3;
+        printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows logged %d, %d of them left alone, exit %lu\n", ok ? "PASS" : "FAIL",
+               apart ? "in another folder than the game" : "in the game folder", got.c_str(), want.c_str(), sent, alone, code);
+        bad += !ok;
+    }
+    return bad ? 1 : 0;
+}
+
 static uint64_t ticks(const FILETIME& t) { return static_cast<uint64_t>(t.dwHighDateTime) << 32 | t.dwLowDateTime; }
 // the write time the loader gives; 0 when the ways of asking don't agree
 static uint64_t writeTime(HANDLE h) {
@@ -1062,6 +1130,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
     if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3]);
+    if (argc == 3 && wcscmp(argv[1], L"--own") == 0) return checkOwn(argv[2]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
@@ -1403,9 +1472,11 @@ int wmain(int argc, wchar_t** argv) {
                            logLines(log, "prop_res.zdr: not used: the game's file of that name is a resource") == 1 &&
                            logLines(log, "prop_wrong.zdr: not added: the game refused it") == 1 && logLines(log, "prop_wrong.zdr: added") == 0 &&
                            logLines(log, "late_d.zld: replaces the game's") == 1));
+    // the mods came before the title, so Windows' own CreateFileW is left as it is
+    const bool windowsKept = logLines(log, "Windows' CreateFileW at ") == 0;
     // the entry point's bytes as the file has them, and the start-up behind it hooked instead
     bool entryOk = entryKept(game, image) && logLines(log, "left as it is; the start-up it goes on to, at ") == 1;
-    bool ok = entryOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk;
+    bool ok = entryOk && windowsKept && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
@@ -1417,6 +1488,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("; an added archive read %s, attributes %s%s, asking for them %s", an.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(),
            quiet ? "logged nothing" : "LOGGED an open");
     printf("; the entry point's bytes %s", entryOk ? "kept" : "CHANGED (or the start-up not hooked)");
+    if (!windowsKept) printf("; Windows' own CreateFileW HOOKED");
     printf("\n");
     return ok ? 0 : 1;
 }
