@@ -295,13 +295,14 @@ std::wstring normParts(const wchar_t* path) {
 
 // `path` below the game folder, as the keys are: lowercase, a backslash before each part, "." parts left
 // out. Layers give the title the game folder as a drive (G:\common.rpf, G:\.\data\ttdb\ui\ttdb_ui.ttpf)
-// or open real host paths under the game folder (C:\Games\...\game\common.rpf).
+// or open real host paths under the game folder (C:\Games\...\game\common.rpf). The folder the layer was seen to
+// open the game's files from counts before the one taken from the .exe (see askLayer).
+std::atomic<const std::wstring*> g_layerDir{nullptr};
 std::wstring belowGame(const wchar_t* path) {
     std::wstring out = normParts(path);
-    if (!g_gameDir.empty() && out.size() > g_gameDir.size() &&
-        out.compare(0, g_gameDir.size(), g_gameDir) == 0 && out[g_gameDir.size()] == kSep) {
-        out.erase(0, g_gameDir.size());
-    }
+    const std::wstring* layer = g_layerDir.load();
+    const std::wstring& dir = layer ? *layer : g_gameDir;
+    if (!dir.empty() && out.size() > dir.size() && out.compare(0, dir.size(), dir) == 0 && out[dir.size()] == kSep) out.erase(0, dir.size());
     return out;
 }
 
@@ -819,7 +820,64 @@ bool fallBack(HANDLE h, const wchar_t* mod, const wchar_t* path) {
     return true;
 }
 
+// Which folder the layer opens the game's files from. The .exe doesn't always say: larp-more-better 0.9.1 runs the title
+// from the layer's own folder and opens the archives from another one. So the layer is asked: common.rpf and appdata0.rpf,
+// which every copy of the game has, are opened as G:\ paths through its own CreateFileW, and the paths that reach Windows'
+// CreateFileW from there are looked at. Both have to give the same folder. If they don't, no folder is taken.
+thread_local std::wstring* t_asked = nullptr;  // set while this thread asks: where the last file that opened was
+std::atomic<int> g_askState{0};                // 0 not asked, 1 asking, 2 known or given up
+std::atomic<int> g_askTries{0};
+std::atomic<int> g_askSlow{0};  // opens that waited for the answer in vain: after three none waits again
+HANDLE g_askDone = nullptr;
+bool g_exeFolderOnly = false;  // g_gameDir is only where this process's own executable is
+
+std::wstring layerFolderOf(const std::wstring& file) {
+    std::wstring at;
+    t_asked = &at;
+    HANDLE h = g_createW((L"G:" + file).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    t_asked = nullptr;
+    if (h == INVALID_HANDLE_VALUE) return L"";
+    CloseHandle(h);
+    const std::wstring p = normParts(at.c_str());
+    return p.size() > file.size() && endsWith(p, file.c_str()) ? p.substr(0, p.size() - file.size()) : L"";
+}
+
+void askLayer() {
+    int idle = 0;
+    if (g_layerDir.load() || !g_createW || !g_windowsCreateW || !g_askState.compare_exchange_strong(idle, 1)) return;
+    if (g_askDone) ResetEvent(g_askDone);
+    const std::wstring a = layerFolderOf(L"\\common.rpf"), b = layerFolderOf(L"\\appdata0.rpf");
+    const bool known = !a.empty() && a == b, last = g_askTries.fetch_add(1) >= 2;
+    if (known) {
+        g_layerDir.store(new std::wstring(a));  // kept until the process ends: other threads read it
+        logf(L"the layer opens the game's files from %s", a.c_str());
+    } else if (last) {
+        logf(L"the folder the layer opens the game's files from can't be told (common.rpf: %s, appdata0.rpf: %s): %s", a.empty() ? L"not seen" : a.c_str(),
+             b.empty() ? L"not seen" : b.c_str(), g_exeFolderOnly ? L"what it opens straight through Windows is left alone" : L"the .exe's folder is used");
+    }
+    g_askState.store(known || last ? 2 : 0);
+    if (g_askDone) SetEvent(g_askDone);
+}
+
+DWORD WINAPI askThread(void*) {
+    askLayer();
+    return 0;
+}
+
+// For an open that comes straight through Windows before the folder is known. The layer may be holding a lock of its own
+// around it, so another thread asks and this one waits two seconds at most.
+void waitForLayer() {
+    if (g_layerDir.load() || g_askState.load() == 2 || g_askSlow.load() >= 3 || !g_askDone) return;
+    HANDLE t = CreateThread(nullptr, 0, askThread, nullptr, 0, nullptr);
+    if (!t) return;
+    HANDLE both[] = {t, g_askDone};
+    if (WaitForMultipleObjects(2, both, TRUE, 2000) == WAIT_TIMEOUT && g_askSlow.fetch_add(1) == 0)
+        logf(L"the layer didn't say in two seconds which folder it opens the game's files from");
+    CloseHandle(t);
+}
+
 HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    if (path && (path[0] == L'G' || path[0] == L'g') && path[1] == L':') askLayer();  // the layer is ready once the title opens its files
     const wchar_t* mod = modFor(path, access);
     // rebuilt archives are shared for writing: vicerpf mod live writes same-size edits into them
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
@@ -841,28 +899,47 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
 // the same name elsewhere, in a pack or in another copy of the game, is opened itself.
 bool g_titleFirst = false;
 
-// Says so when `path` ends like a rebuilt file's path but isn't below the game folder this loader knows (the first 20): a
-// game folder that was taken wrong shows in the log this way.
-void sayElsewhere(const wchar_t* path) {
-    static std::atomic<int> said{0};
-    const std::wstring p = belowGame(path);
-    if (!endsWith(p, L".rpf") && !endsWith(p, L".ttpf")) return;
-    for (const wchar_t* ours : {L"rpf", L"loose"}) {  // a mod's own file, opened by the title's hook
+// The rebuilt file `path` ends like (its path below the game folder), whatever folder it is in, or an empty text. A mod's
+// own file, opened by the title's hook, gives none.
+std::wstring endsLike(const wchar_t* path) {
+    const std::wstring p = normParts(path);
+    if (!endsWith(p, L".rpf") && !endsWith(p, L".ttpf")) return L"";
+    for (const wchar_t* ours : {L"rpf", L"loose"}) {
         const std::wstring mods = normParts((g_dir + kSep + ours).c_str()) + kSep;
-        if (normParts(path).compare(0, mods.size(), mods) == 0) return;
+        if (p.compare(0, mods.size(), mods) == 0) return L"";
     }
     for (auto& m : g_mods) {
-        if (!endsWith(p, m.first.c_str())) continue;
-        if (said.fetch_add(1) < 20) logf(L"open (Windows) %s: left alone, it is not %s of the game folder", path, m.first.c_str());
-        return;
+        if (endsWith(p, m.first.c_str())) return m.first;
     }
+    if (const LooseIndex* idx = g_index.load()) {
+        for (auto& m : idx->whole) {
+            if (endsWith(p, m.first.c_str())) return m.first;
+        }
+    }
+    return L"";
+}
+
+// The rebuilt file for an open straight through Windows, or null. A path that ends like one but isn't below the game
+// folder is said to be left alone (the first 20): a game folder that was taken wrong shows in the log this way.
+const wchar_t* windowsMod(const wchar_t* path) {
+    static std::atomic<int> said{0};
+    const std::wstring like = endsLike(path);
+    if (like.empty()) return nullptr;
+    waitForLayer();
+    const bool guess = g_exeFolderOnly && !g_layerDir.load();  // the .exe's folder alone doesn't say which one is the game's
+    const wchar_t* mod = listedMod(guess ? normParts(path) : belowGame(path));
+    if (!mod && said.fetch_add(1) < 20) logf(L"open (Windows) %s: left alone, it is not %s of the game folder", path, like.c_str());
+    return mod;
 }
 
 HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
-    const bool reads = path && !(access & (GENERIC_WRITE | GENERIC_ALL));
-    const wchar_t* mod = reads ? listedMod(belowGame(path)) : nullptr;
+    if (std::wstring* asked = t_asked) {  // the layer's answer to askLayer
+        HANDLE h = g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
+        if (path && h != INVALID_HANDLE_VALUE) *asked = path;
+        return h;
+    }
+    const wchar_t* mod = path && !(access & (GENERIC_WRITE | GENERIC_ALL)) ? windowsMod(path) : nullptr;
     if (!mod) {
-        if (reads) sayElsewhere(path);
         PatchedFile* patched = patchedFor(path, access);
         HANDLE stock = g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
         rememberPatched(stock, patched);
@@ -1091,6 +1168,7 @@ void readLayout(const uint8_t* mapped) {
             if (slash != std::wstring::npos) {
                 g_gameDir = normParts(exePath.substr(0, slash).c_str());
                 g_gameFolder = exePath.substr(0, slash);
+                g_exeFolderOnly = false;
                 logf(L"game folder key: %s", g_gameDir.c_str());
             }
             hFile = CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -1913,6 +1991,7 @@ void hookFiles() {
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
+        g_askDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_titleFirst && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
         g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
@@ -2159,6 +2238,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
                     g_gameDir = (_wcsicmp(exeDirName.c_str(), L"native") == 0)
                         ? p.substr(0, slash2)
                         : exeDir;
+                    g_exeFolderOnly = true;
                     logf(L"game folder key (PC build): %s", g_gameDir.c_str());
                 }
             }

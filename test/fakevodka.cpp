@@ -10,17 +10,34 @@ static std::wstring belowGame(LPCWSTR path) {
     std::wstring p = path ? path : L"";
     if (p.size() >= 3 && towupper(p[0]) == L'G' && p[1] == L':' && p[2] == L'\\') {
         wchar_t game[MAX_PATH] = {};
-        GetEnvironmentVariableW(L"HARNESS_VODKA_GAME", game, MAX_PATH);
+        // HARNESS_VODKA_SPLIT: a layer that has appdata0.rpf in another folder than the rest
+        if (_wcsicmp(p.c_str() + 2, L"\\appdata0.rpf") != 0 || !GetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", game, MAX_PATH))
+            GetEnvironmentVariableW(L"HARNESS_VODKA_GAME", game, MAX_PATH);
         p = std::wstring(game) + p.substr(2);
     }
     return p;
 }
 
+static SRWLOCK g_lock = SRWLOCK_INIT;
+
 static FARPROC real(const char* name) { return GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), name); }
 
 extern "C" HANDLE WINAPI fakeCreateFileW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
     static const auto create = reinterpret_cast<CreateW>(real("CreateFileW"));
-    return create(belowGame(path).c_str(), access, share, sa, disp, flags, tmpl);
+    AcquireSRWLockExclusive(&g_lock);
+    HANDLE h = create(belowGame(path).c_str(), access, share, sa, disp, flags, tmpl);
+    const DWORD error = GetLastError();
+    ReleaseSRWLockExclusive(&g_lock);
+    SetLastError(error);
+    return h;
+}
+
+// A read of the layer's own, straight through Windows' CreateFileW while it holds the lock its CreateFileW takes too.
+extern "C" HANDLE WINAPI lockedOpen(LPCWSTR path) {
+    AcquireSRWLockExclusive(&g_lock);
+    HANDLE h = reinterpret_cast<CreateW>(real("CreateFileW"))(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    ReleaseSRWLockExclusive(&g_lock);
+    return h;
 }
 
 extern "C" DWORD WINAPI fakeAttributesW(LPCWSTR path) {
