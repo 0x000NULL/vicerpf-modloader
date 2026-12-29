@@ -46,3 +46,5 @@ jobs:
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
           # the title mapped and bound before the loader is loaded, with other threads running
           & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
+          # the title as the process's own executable
+          & "$d\harness.exe" --own $d; if ($LASTEXITCODE) { exit 1 }
