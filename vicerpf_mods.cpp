@@ -343,12 +343,15 @@ Create2 g_create2 = nullptr;
 // DirectStorage expects. This follows VicePeds' patch to the loader (MIT, see THIRD_PARTY_NOTICES.md).
 CreateW g_realCreateW = nullptr;
 Create2 g_realCreate2 = nullptr;
+CreateW g_windowsCreateW = nullptr;  // Windows' own CreateFileW, when hooked (hookFiles)
 std::once_flag g_realOnce;
 std::wstring g_volumeG;  // \\?\Volume{...}\ of a real drive G:, when there is one
 
 void findReal() {
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
-    g_realCreateW = reinterpret_cast<CreateW>(GetProcAddress(kb, "CreateFileW"));
+    // when Windows' own CreateFileW is hooked (hookFiles), that hook's original is the real function: the export
+    // itself now starts with the jump into hkWindowsCreateW
+    g_realCreateW = g_windowsCreateW ? g_windowsCreateW : reinterpret_cast<CreateW>(GetProcAddress(kb, "CreateFileW"));
     g_realCreate2 = reinterpret_cast<Create2>(GetProcAddress(kb, "CreateFile2"));
     wchar_t vol[MAX_PATH];
     if (GetVolumeNameForVolumeMountPointW(L"G:\\", vol, MAX_PATH)) g_volumeG = vol;
@@ -830,18 +833,75 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
 }
 
 // larp-more-better's DirectStorage opens the archives itself, through Windows' own CreateFileW and not the one the title
-// imports. With the title's hook alone it read the original archive at the rebuilt one's offsets. So for a layer that maps
-// the title before it loads the mods, Windows' CreateFileW is hooked too. Every CreateFileW in the process ends there,
-// the title's and this loader's own as well, so only the ones sent to a rebuilt file are logged. A patched file's handle is
-// followed from here too.
+// imports. With the title's hook alone it read the original archive at the rebuilt one's offsets. So Windows' CreateFileW
+// is hooked too when there are rebuilt or patched files, whenever the title was mapped first or runs as this process's
+// own executable: its runtime (larp_runtime.dll, loading the mods into the title) imports CreateFileW itself and does
+// not go through the title's import slot. Every CreateFileW in the process ends there, the title's and this loader's
+// own as well, so only the ones sent to a rebuilt file are logged. A patched file's handle is followed from here too.
 bool g_mappedFirst = false;
-CreateW g_windowsCreateW = nullptr;
+std::atomic<int> g_nWindowsSeen{0};  // archive opens Windows' CreateFileW saw that were not a rebuilt file
+
+// Whether `path` is inside the mods folder (from a rebuilt file the title already opened here).
+bool insideMods(const wchar_t* path) {
+    if (!path) return false;
+    const std::wstring full = normParts(path);
+    const std::wstring mods = normParts(g_dir.c_str());
+    return full.size() >= mods.size() && full.compare(0, mods.size(), mods) == 0 &&
+           (full.size() == mods.size() || full[mods.size()] == kSep);
+}
+
+// The longest rebuilt (or whole loose) key that is a tail of `full`, a path as normParts gives it.
+const wchar_t* longestListedTail(const std::wstring& full) {
+    const wchar_t* best = nullptr;
+    size_t bestLen = 0;
+    auto look = [&](const std::vector<std::pair<std::wstring, std::wstring>>& files) {
+        for (auto& m : files) {
+            if (m.first.size() <= bestLen || full.size() < m.first.size()) continue;
+            if (full.compare(full.size() - m.first.size(), m.first.size(), m.first) == 0) {
+                best = m.second.c_str();
+                bestLen = m.first.size();
+            }
+        }
+    };
+    look(g_mods);
+    if (const LooseIndex* idx = g_index.load()) look(idx->whole);
+    return best;
+}
+
+// The rebuilt file a Windows CreateFileW should open for `path`, or null. Windows does not go through the title's file
+// functions: the path is the game's own real path (C:\...\game\common.rpf) or a relative name (common.rpf), so when it
+// is not below the game folder as the loader knows it, the longest rebuilt key that is its tail matches. A path
+// already from inside the mods folder (a rebuilt file the title opened here) is left alone.
+const wchar_t* windowsModFor(const wchar_t* path) {
+    if (!path || insideMods(path)) return nullptr;
+    const wchar_t* mod = listedMod(belowGame(path));
+    return mod ? mod : longestListedTail(normParts(path));
+}
+
 HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
-    const wchar_t* mod = path && !(access & (GENERIC_WRITE | GENERIC_ALL)) ? listedMod(belowGame(path)) : nullptr;
+    const bool reads = path && !(access & (GENERIC_WRITE | GENERIC_ALL));
+    const wchar_t* mod = reads ? windowsModFor(path) : nullptr;
     if (!mod) {
-        PatchedFile* patched = patchedFor(path, access);
+        bool patched = false;
+        PatchedFile* pf = nullptr;
+        if (reads && !insideMods(path)) {
+            const std::wstring full = normParts(path);
+            for (auto& f : g_patched) {
+                if (full.size() >= f->path.size() && full.compare(full.size() - f->path.size(), f->path.size(), f->path) == 0)
+                    pf = f.get();
+            }
+        }
+        if (!pf) pf = patchedFor(path, access);
+        patched = pf != nullptr;
+        // an archive Windows' CreateFileW opened that no rebuilt file answers: the log names it, to tell whether the
+        // path form was the one this loader matches (the first 400, and never the game's other files)
+        if (reads && !insideMods(path)) {
+            const std::wstring p = belowGame(path);
+            if ((endsWith(p, L".rpf") || endsWith(p, L".ttpf")) && g_nWindowsSeen.fetch_add(1) < 400)
+                logf(L"open (Windows, no rebuilt file) %s", path);
+        }
         HANDLE stock = g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
-        rememberPatched(stock, patched);
+        if (patched) rememberPatched(stock, pf);
         return stock;
     }
     logf(L"open (Windows) %s\n  -> %s", path, mod);
@@ -1889,7 +1949,9 @@ void hookFiles() {
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
-        if (g_mappedFirst && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
+        // always when there are rebuilt or patched files: a title that runs as this process's own executable (PC build,
+        // larp-more-better) still has a runtime DLL whose own CreateFileW import is not the title's import slot
+        if (windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
         g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
     }
