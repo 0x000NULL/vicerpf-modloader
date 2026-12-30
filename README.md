@@ -193,11 +193,11 @@ and drove, also after a save was loaded. The game kept the loose files in the lo
 dropped files back has only been seen in the test harness.
 Nothing in the game asks for an archetype file that no archive has. So when a session loads, right after the game asks for
 its own permanent `.ztyp` files, the loader asks for each new loose one the same way and tells the game to keep its
-models. The log says `asking the game to load it`. It does this at every session load, as the game does, and leaves out a
+models. The log says `asking the game to load it`. It does this each time the game runs that step, and leaves out a
 `.ztyp` that replaces one of the game's. The two functions are found by pattern. If one isn't found, the log says
-`a new .ztyp isn't loaded by itself` and the rest works as before. This has only been tried in the test harness, not in
-the game yet. It is for props and other models you spawn by name. A map in a pack that needs an archetype file wants it in
-the same pack.
+`a new .ztyp isn't loaded by itself` and the rest works as before. In the game (under larp, 2026-12-30) a new prop
+spawned by its name, and again after a save was loaded once. The loader had asked only once, before that load. It is for
+props and other models you spawn by name. A map in a pack that needs an archetype file wants it in the same pack.
 Streamed files are read once, at start. When two mods have a file of the same name, the first mod's is used.
 
 In the game (1.0.2.1 under larp, 2026-12-18): a sign replaced by a loose copy three times its size drew at that size,

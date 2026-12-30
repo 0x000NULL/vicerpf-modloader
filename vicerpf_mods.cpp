@@ -1636,11 +1636,12 @@ uint64_t hkStartupSets() {
 }
 
 // A type file (.ztyp) no archive has: nothing in the game asks for it, so its models would stay unknown. The loader asks for it
-// where the game asks for its own permanent ones, at every session load as the game does. One that an archive has too is left to
-// the game. A file is only asked for when it's in its place in the type files' store: the index is the store's first plus the
-// place, which also leaves out every other kind of file. The game's function is called without g_streamLock.
+// where the game asks for its own permanent ones, each time the game runs that step (after one save load in the game it wasn't
+// asked again). One that an archive has too is left to the game. A file is only asked for when it's in its place in the type
+// files' store: the index is the store's first plus the place, which also leaves out every other kind of file. The game's
+// function is called without g_streamLock.
 // Every archive of the session is registered by now, so new files still waiting for the first game file of their type go in
-// first: a .ztyp added later than this would be asked for at the next session load only.
+// first: a .ztyp added later than this would only be asked for when the game runs this step again.
 void hkPermanentTypes() {
     g_permanentTypes();
     std::vector<uint32_t> ask;
