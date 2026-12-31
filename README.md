@@ -355,9 +355,15 @@ folder of the title's `.exe` on the command line counts, and with none there, op
 path are left alone. VODKA Continued's Native renderer also runs the title as its own exe from a folder of its own, but
 there the title's `CreateFileW` is Windows' own, so there's no layer to ask. The folder is then taken from the first
 `appdata0.rpf` or `common.rpf` the game opens, if that folder has both and isn't in the mods folder. The log says `the
-game opens its files from`. For a path that isn't the game folder's, the log says `left alone`, for the first 20. The log names the redirected opens `open (Windows)`. `harness.exe
---mapped` checks both. Under Coroq 1.5.1 the rebuilt archive was opened through the title's `CreateFileW`
-only, so this hook redirected nothing there.
+game opens its files from`. When the exe's own folder has both, that folder counts and nothing is taken from the opens.
+
+An open that comes through the Windows hook is named `open (Windows)` in the log. For a path that isn't the game
+folder's, the log says `left alone`, for the first 20. `harness.exe --mapped` checks both. Under Coroq 1.5.1 the rebuilt
+archive was opened through the title's `CreateFileW` only, so this hook redirected nothing there.
+
+With no layer to ask there is only the title's own hook, so the log has neither of those two lines. A redirected open is
+`open` with `->` below it, and any other is `open` alone. Two limits there: what the game opens by a full path before the
+first `appdata0.rpf` or `common.rpf` is its own file, and the `patch` files aren't used (`the game folder isn't known`).
 
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
 a call, `add rsp,28h`, then a jump on to the C runtime's start-up (0x56A1EC8 jumping to 0x56A1D54 in 1.0.2.1). The

@@ -1,9 +1,10 @@
 // The title as the process's own executable, as larp-more-better 0.9.1 starts it: over 64 MB of image, CreateFileW from
 // fakevodka.dll in its import table (a layer's own, which turns G:\ into the game folder), and the title's .pdb name.
-// harness.exe --own starts it: own-exe-test.exe <vicerpf_mods.dll> [<title's .exe>, - or +] <t|w|e|l><path>...
+// harness.exe --own starts it: own-exe-test.exe <vicerpf_mods.dll> [<title's .exe>, - or +] <t|w|e|l|2><path>...
 // With + its import holds Windows' own CreateFileW and not the layer's, as in VODKA Continued's Native.
 // It loads the loader, then opens each path and prints the first bytes, one line each: t through its own import, w straight
-// through Windows' CreateFileW as the layer's DirectStorage does, e the same for writing too, l as w while the layer holds its lock.
+// through Windows' CreateFileW as the layer's DirectStorage does, e the same for writing too, l as w while the layer holds its lock,
+// 2 through its import of CreateFile2.
 #include <windows.h>
 #include <cstdio>
 #include <cwchar>
@@ -24,6 +25,7 @@ int wmain(int argc, wchar_t** argv) {
         const wchar_t how = argv[i][0], *path = argv[i] + 1;
         const DWORD access = how == L'e' ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
         HANDLE h = how == L'l' ? locked(path)
+                 : how == L'2' ? CreateFile2(path, access, FILE_SHARE_READ, OPEN_EXISTING, nullptr)
                  : how == L't' ? CreateFileW(path, access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)
                                : windows(path, access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         char text[16] = {};

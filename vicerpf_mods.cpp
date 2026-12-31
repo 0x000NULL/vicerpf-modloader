@@ -835,6 +835,7 @@ std::atomic<int> g_askTries{0};
 std::atomic<int> g_askSlow{0};  // opens that waited for the answer in vain: after three none waits again
 HANDLE g_askDone = nullptr;
 bool g_exeFolderOnly = false;  // g_gameDir is only where this process's own executable is
+std::wstring g_exeFolder;      // that folder with its drive (g_gameDir is its key)
 
 std::wstring layerFolderOf(const std::wstring& file) {
     std::wstring at;
@@ -884,7 +885,11 @@ void waitForLayer() {
 // VODKA Continued's Native runs the title as this process's own executable from a cache folder, as larp-more-better 0.9.1
 // does, but the title's CreateFileW is Windows' own there and it opens the archives by their full paths. No layer can be
 // asked then, so the folder is taken from the first appdata0.rpf or common.rpf that is opened: one that has both of them, as
-// every copy of the game does, and isn't in the mods folder.
+// every copy of the game does, and isn't in the mods folder. When the .exe's own folder has both, that one stays (hookFiles).
+bool holdsGame(const std::wstring& folder) {
+    return isThere((folder + L"\\appdata0.rpf").c_str()) && isThere((folder + L"\\common.rpf").c_str());
+}
+
 void learnFolder(const wchar_t* path) {
     if (!g_opensDirect.load() || g_layerDir.load() || !path) return;
     const size_t skip = wcsncmp(path, L"\\\\?\\", 4) == 0 ? 4 : 0;
@@ -895,7 +900,7 @@ void learnFolder(const wchar_t* path) {
         const size_t n = wcslen(name);
         if (p.size() <= n || !endsWith(p, name)) continue;
         const std::wstring full = path, folder = full.substr(0, full.find_last_of(L"\\/"));
-        if (!isThere((folder + L"\\appdata0.rpf").c_str()) || !isThere((folder + L"\\common.rpf").c_str())) return;
+        if (!holdsGame(folder)) return;
         auto* dir = new std::wstring(p.substr(0, p.size() - n));  // kept until the process ends: other threads read it
         const std::wstring* none = nullptr;
         if (g_layerDir.compare_exchange_strong(none, dir)) logf(L"the game opens its files from %s", folder.c_str());
@@ -982,6 +987,7 @@ HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURI
 }
 
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
+    learnFolder(path);
     const wchar_t* mod = modFor(path, access);
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
     const wchar_t* onG = onDriveG(mod);
@@ -2033,7 +2039,7 @@ void hookFiles() {
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
         g_askDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_titleFirst && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
-        g_opensDirect.store(g_exeFolderOnly && windows && windows == slotted(g_slotW));
+        g_opensDirect.store(g_exeFolderOnly && windows && windows == slotted(g_slotW) && !holdsGame(g_exeFolder));
         g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
     }
@@ -2276,9 +2282,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
                     std::wstring exeDir = p.substr(0, slash);
                     size_t slash2 = exeDir.find_last_of(L"\x5C");
                     std::wstring exeDirName = exeDir.substr(slash2 + 1);
-                    g_gameDir = (_wcsicmp(exeDirName.c_str(), L"native") == 0)
-                        ? p.substr(0, slash2)
-                        : exeDir;
+                    const bool native = _wcsicmp(exeDirName.c_str(), L"native") == 0;
+                    g_gameDir = native ? p.substr(0, slash2) : exeDir;
+                    g_exeFolder = exePath;
+                    for (int up = native ? 2 : 1; up; up--) g_exeFolder.resize(g_exeFolder.find_last_of(L'\\'));
                     g_exeFolderOnly = true;
                     logf(L"game folder key (PC build): %s", g_gameDir.c_str());
                 }

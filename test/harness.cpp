@@ -528,9 +528,15 @@ static int checkOwn(const std::wstring& from) {
         {L"t" + game + sep + store, "MODUI"},          {L"t" + game + sep + packStore, "PACKUI"},   {L"t" + second, "SECOND"},
         {L"t" + root + sep + L"bin" + sep + store, "MODUI"}, {L"t" + root + sep + L"bin" + sep + L"common.rpf", "BIN"},
         {L"e" + game + sep + L"common.rpf", "ORIG"}};
+    // the same, and the game's first open goes through CreateFile2
+    const std::vector<Open> create2 = {{L"2" + game + sep + L"common.rpf", "MOD"}, {L"t" + game + sep + store, "MODUI"}, {L"t" + second, "SECOND"}};
+    // the .exe in the game folder: another whole copy of the game that is opened first doesn't take its place
+    const std::vector<Open> beside = {{L"t" + second, "SECOND"}, {L"t" + game + sep + L"common.rpf", "MOD"}, {L"t" + game + sep + store, "MODUI"}, {L"t" + game + sep + packStore, "PACKUI"}};
     // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
     const struct { const char* what; bool apart, named, split; const std::vector<Open>& opens; int sent, alone; const char* line; } cases[] = {
         {"in another folder, no layer to ask", true, false, false, direct, 0, 0, "the game opens its files from"},
+        {"in another folder, no layer to ask, CreateFile2 first", true, false, false, create2, 0, 0, "the game opens its files from"},
+        {"in the game folder, no layer to ask, another copy first", false, false, false, beside, 0, 0, "game folder key (PC build)"},
         {"in the game folder", false, false, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder than the game, its .exe named", true, true, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder than the game", true, false, false, opens, 3, 4, "the layer opens the game's files from"},
@@ -539,11 +545,11 @@ static int checkOwn(const std::wstring& from) {
         {"in another folder, the layer's folder not told", true, false, true, unknown, 0, 7, "opens the game's files from can't be told"}};
     int bad = 0;
     for (auto& c : cases) {
-        const bool apart = c.apart;
+        const bool apart = c.apart, noLayer = &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
         SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
         const std::wstring exe = (apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = mods + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
-        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(&c.opens == &direct ? L"+" : L"-"));
+        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(noLayer ? L"+" : L"-"));
         std::string want, got;
         for (auto& o : c.opens) {
             line += L" \"" + o.open + L"\"";
