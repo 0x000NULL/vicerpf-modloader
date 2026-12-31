@@ -520,8 +520,17 @@ static int checkOwn(const std::wstring& from) {
     locked.insert(locked.begin(), {L"l" + game + sep + L"common.rpf", "ORIG"});
     for (int i : {0, 1}) unknown[i].want = "ORIG";
     unknown[3].want = "ORIGUI";
+    // no layer: every open is Windows' own. The mods folder and an archive alone in its folder don't say where the game is
+    put(root + sep + L"alone" + sep + L"common.rpf", "ALONE");
+    const std::vector<Open> direct = {
+        {L"t" + mods + sep + L"rpf" + sep + L"common.rpf", "MOD"}, {L"t" + root + sep + L"alone" + sep + L"common.rpf", "ALONE"},
+        {L"t" + game + sep + L"appdata0.rpf", "APP"},  {L"t" + game + sep + L"common.rpf", "MOD"},  {L"t\\\\?\\" + game + sep + L"common.rpf", "MOD"},
+        {L"t" + game + sep + store, "MODUI"},          {L"t" + game + sep + packStore, "PACKUI"},   {L"t" + second, "SECOND"},
+        {L"t" + root + sep + L"bin" + sep + store, "MODUI"}, {L"t" + root + sep + L"bin" + sep + L"common.rpf", "BIN"},
+        {L"e" + game + sep + L"common.rpf", "ORIG"}};
     // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
     const struct { const char* what; bool apart, named, split; const std::vector<Open>& opens; int sent, alone; const char* line; } cases[] = {
+        {"in another folder, no layer to ask", true, false, false, direct, 0, 0, "the game opens its files from"},
         {"in the game folder", false, false, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder than the game, its .exe named", true, true, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder than the game", true, false, false, opens, 3, 4, "the layer opens the game's files from"},
@@ -534,7 +543,7 @@ static int checkOwn(const std::wstring& from) {
         SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
         const std::wstring exe = (apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = mods + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
-        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(L"-"));
+        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(&c.opens == &direct ? L"+" : L"-"));
         std::string want, got;
         for (auto& o : c.opens) {
             line += L" \"" + o.open + L"\"";

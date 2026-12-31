@@ -298,11 +298,16 @@ std::wstring normParts(const wchar_t* path) {
 // or open real host paths under the game folder (C:\Games\...\game\common.rpf). The folder the layer was seen to
 // open the game's files from counts before the one taken from the .exe (see askLayer).
 std::atomic<const std::wstring*> g_layerDir{nullptr};
+std::atomic<bool> g_opensDirect{false};  // no layer to ask: the title calls Windows' own CreateFileW (see learnFolder)
+bool isThere(const wchar_t* path);
 std::wstring belowGame(const wchar_t* path) {
     std::wstring out = normParts(path);
     const std::wstring* layer = g_layerDir.load();
+    auto below = [&](const std::wstring& dir) { return !dir.empty() && out.size() > dir.size() && out.compare(0, dir.size(), dir) == 0 && out[dir.size()] == kSep; };
     const std::wstring& dir = layer ? *layer : g_gameDir;
-    if (!dir.empty() && out.size() > dir.size() && out.compare(0, dir.size(), dir) == 0 && out[dir.size()] == kSep) out.erase(0, dir.size());
+    if (below(dir)) out.erase(0, dir.size());
+    // a file asked for below the .exe's folder and not there counts as the game's, as it does until the folder is known
+    else if (layer && g_opensDirect.load() && below(g_gameDir) && !isThere(path)) out.erase(0, g_gameDir.size());
     return out;
 }
 
@@ -876,7 +881,31 @@ void waitForLayer() {
     CloseHandle(t);
 }
 
+// VODKA Continued's Native runs the title as this process's own executable from a cache folder, as larp-more-better 0.9.1
+// does, but the title's CreateFileW is Windows' own there and it opens the archives by their full paths. No layer can be
+// asked then, so the folder is taken from the first appdata0.rpf or common.rpf that is opened: one that has both of them, as
+// every copy of the game does, and isn't in the mods folder.
+void learnFolder(const wchar_t* path) {
+    if (!g_opensDirect.load() || g_layerDir.load() || !path) return;
+    const size_t skip = wcsncmp(path, L"\\\\?\\", 4) == 0 ? 4 : 0;
+    if (!path[skip] || path[skip + 1] != L':') return;
+    const std::wstring p = normParts(path), mods = normParts(g_dir.c_str()) + kSep;
+    if (p.compare(0, mods.size(), mods) == 0) return;
+    for (const wchar_t* name : {L"\\appdata0.rpf", L"\\common.rpf"}) {
+        const size_t n = wcslen(name);
+        if (p.size() <= n || !endsWith(p, name)) continue;
+        const std::wstring full = path, folder = full.substr(0, full.find_last_of(L"\\/"));
+        if (!isThere((folder + L"\\appdata0.rpf").c_str()) || !isThere((folder + L"\\common.rpf").c_str())) return;
+        auto* dir = new std::wstring(p.substr(0, p.size() - n));  // kept until the process ends: other threads read it
+        const std::wstring* none = nullptr;
+        if (g_layerDir.compare_exchange_strong(none, dir)) logf(L"the game opens its files from %s", folder.c_str());
+        else delete dir;
+        return;
+    }
+}
+
 HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    learnFolder(path);
     if (path && (path[0] == L'G' || path[0] == L'g') && path[1] == L':') askLayer();  // the layer is ready once the title opens its files
     const wchar_t* mod = modFor(path, access);
     // rebuilt archives are shared for writing: vicerpf mod live writes same-size edits into them
@@ -975,9 +1004,19 @@ AttributesExW g_attributesExW = nullptr, g_realAttributesExW = nullptr;
 
 // The path to ask Windows about for `path`'s rebuilt file, or null.
 const wchar_t* attributesPath(const wchar_t* path) {
+    learnFolder(path);
     const wchar_t* mod = path ? listedMod(belowGame(path)) : nullptr;
     const wchar_t* onG = onDriveG(mod);
     return onG ? onG : mod;
+}
+
+// Whether `path` itself is there, by Windows' answer and not the loader's.
+bool isThere(const wchar_t* path) {
+    const DWORD before = GetLastError();
+    const AttributesW ask = g_attributesW ? g_attributesW : g_realAttributesW;
+    const bool there = ask && ask(path) != INVALID_FILE_ATTRIBUTES;
+    SetLastError(before);
+    return there;
 }
 
 DWORD WINAPI hkAttributesW(LPCWSTR path) {
@@ -1994,6 +2033,7 @@ void hookFiles() {
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
         g_askDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_titleFirst && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
+        g_opensDirect.store(g_exeFolderOnly && windows && windows == slotted(g_slotW));
         g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
     }
