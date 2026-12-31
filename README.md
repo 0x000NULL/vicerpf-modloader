@@ -352,7 +352,10 @@ exe in one folder and opens the archives from another. So the loader opens `G:\c
 the layer's own `CreateFileW` and looks at which folder they come from. Both have to come from the same one, and the
 log names it (`the layer opens the game's files from`). If they don't, the log says the folder `can't be told`. Then the
 folder of the title's `.exe` on the command line counts, and with none there, opens straight through Windows by a full
-path are left alone. For a path that isn't the game folder's, the log says `left alone`, for the first 20. The log names the redirected opens `open (Windows)`. `harness.exe
+path are left alone. VODKA Continued's Native renderer also runs the title as its own exe from a folder of its own, but
+there the title's `CreateFileW` is Windows' own, so there's no layer to ask. The folder is then taken from the first
+`appdata0.rpf` or `common.rpf` the game opens, if that folder has both and isn't in the mods folder. The log says `the
+game opens its files from`. For a path that isn't the game folder's, the log says `left alone`, for the first 20. The log names the redirected opens `open (Windows)`. `harness.exe
 --mapped` checks both. Under Coroq 1.5.1 the rebuilt archive was opened through the title's `CreateFileW`
 only, so this hook redirected nothing there.
 
