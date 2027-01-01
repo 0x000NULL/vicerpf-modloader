@@ -490,8 +490,10 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
 // and has to get the rebuilt ones. A store of the same name in a pack and an archive of the same name in another folder
 // have to be opened themselves, and so has the game's own file when it is opened for writing too. A layer whose folder can't
 // be told gets no rebuilt file from an open straight through Windows. One that holds a lock around such an open must not hang.
+// Darner keeps the .exe in <folder>\native and the mods in <folder>\mods, and the game can be in another folder than both.
 static int checkOwn(const std::wstring& from) {
     const std::wstring root = from + sep + L"own", mods = root + sep + L"mods", game = root + sep + L"game", store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"ttdb_ui.ttpf";
+    const std::wstring darner = root + sep + L"Darner", darnerMods = darner + sep + L"mods", native = darner + sep + L"native";
     const std::wstring packStore = L"pack" + sep + L"core_restofworld" + sep + store, g = L"G:" + sep, second = root + sep + L"second" + sep + L"common.rpf";
     put(mods + sep + L"rpf" + sep + L"common.rpf", "MOD");
     put(mods + sep + L"rpf" + sep + store, "MODUI");
@@ -502,9 +504,13 @@ static int checkOwn(const std::wstring& from) {
     put(second, "SECOND");
     put(root + sep + L"second" + sep + L"appdata0.rpf", "APP2");
     put(root + sep + L"bin" + sep + L"common.rpf", "BIN");
+    put(darnerMods + sep + L"rpf" + sep + L"audio.rpf", "MODAUDIO");
+    put(game + sep + L"audio.rpf", "AUDIO");
+    put(native + sep + L"readme.txt", "x");
     bool copied = CopyFileW((from + sep + L"vicerpf_mods.dll").c_str(), (mods + sep + L"vicerpf_mods.dll").c_str(), FALSE) &&
+                  CopyFileW((from + sep + L"vicerpf_mods.dll").c_str(), (darnerMods + sep + L"vicerpf_mods.dll").c_str(), FALSE) &&
                   CopyFileW((from + sep + L"own-exe-test.exe").c_str(), (game + sep + L"title.exe").c_str(), FALSE);
-    for (const std::wstring& at : {game, root + sep + L"bin"})
+    for (const std::wstring& at : {game, root + sep + L"bin", native})
         copied = copied && CopyFileW((from + sep + L"own-exe-test.exe").c_str(), (at + sep + L"own.exe").c_str(), FALSE) &&
                  CopyFileW((from + sep + L"fakevodka.dll").c_str(), (at + sep + L"fakevodka.dll").c_str(), FALSE);
     if (!copied) { printf("FAIL: could not copy the stand-in (error %lu)\n", GetLastError()); return 1; }
@@ -532,10 +538,14 @@ static int checkOwn(const std::wstring& from) {
     const std::vector<Open> create2 = {{L"2" + game + sep + L"common.rpf", "MOD"}, {L"t" + game + sep + store, "MODUI"}, {L"t" + second, "SECOND"}};
     // the .exe in the game folder: another whole copy of the game that is opened first doesn't take its place
     const std::vector<Open> beside = {{L"t" + second, "SECOND"}, {L"t" + game + sep + L"common.rpf", "MOD"}, {L"t" + game + sep + store, "MODUI"}, {L"t" + game + sep + packStore, "PACKUI"}};
+    // Darner with the game in another folder, its opens in the order of a real log
+    const std::vector<Open> darners = {{L"t" + game + sep + L"appdata0.rpf", "APP"}, {L"t" + game + sep + L"common.rpf", "ORIG"}, {L"t" + game + sep + L"audio.rpf", "MODAUDIO"},
+                                       {L"t" + game + sep + L"audio.rpf", "MODAUDIO"}, {L"t" + game + sep + L"." + sep + store, "ORIGUI"}};
     // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
     const struct { const char* what; bool apart, named, split; const std::vector<Open>& opens; int sent, alone; const char* line; } cases[] = {
         {"in another folder, no layer to ask", true, false, false, direct, 0, 0, "the game opens its files from"},
         {"in another folder, no layer to ask, CreateFile2 first", true, false, false, create2, 0, 0, "the game opens its files from"},
+        {"in Darner's native folder, the game in another one", true, false, false, darners, 0, 0, "the game opens its files from"},
         {"in the game folder, no layer to ask, another copy first", false, false, false, beside, 0, 0, "game folder key (PC build)"},
         {"in the game folder", false, false, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder than the game, its .exe named", true, true, false, opens, 3, 4, "the layer opens the game's files from"},
@@ -545,11 +555,13 @@ static int checkOwn(const std::wstring& from) {
         {"in another folder, the layer's folder not told", true, false, true, unknown, 0, 7, "opens the game's files from can't be told"}};
     int bad = 0;
     for (auto& c : cases) {
-        const bool apart = c.apart, noLayer = &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
+        const bool apart = c.apart, isDarner = &c.opens == &darners;
+        const bool noLayer = isDarner || &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
+        const std::wstring& modsAt = isDarner ? darnerMods : mods;
         SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
-        const std::wstring exe = (apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = mods + sep + L"vicerpf_mods.log";
+        const std::wstring exe = (isDarner ? native : apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = modsAt + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
-        std::wstring line = L"\"" + exe + L"\" \"" + mods + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(noLayer ? L"+" : L"-"));
+        std::wstring line = L"\"" + exe + L"\" \"" + modsAt + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(noLayer ? L"+" : L"-"));
         std::string want, got;
         for (auto& o : c.opens) {
             line += L" \"" + o.open + L"\"";
