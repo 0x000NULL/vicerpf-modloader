@@ -27,6 +27,10 @@ out of memory on our PC before it opens an archive, with or without mods. From 2
 checks run under larp only. ViceHook's
 [docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md) has the evidence files.
 
+v0.2.11 finds the game folder when the title's exe is in another one and there's no layer to ask. Only the harness has
+checked that, with a stand-in. We haven't run it under darner or VODKA Continued's Native renderer. The reporter of that
+case ran their own version of the change in Native, and ours has more on top that they didn't run.
+
 ## Using it
 
 You need [vicerpf](https://github.com/0x000NULL/vicerpf/releases) and the launcher you play with. Unpack vicerpf's
@@ -87,8 +91,9 @@ This repo was split out of [vicerpf](https://github.com/0x000NULL/vicerpf) on 20
 2. Check it without the game, from a Command Prompt in this folder:
    `build\Release\harness.exe %CD%\build\Release victory-image-test.dll` (also with `larp-image-test.dll` and
    `darner-image-test.dll`). The harness needs the full path of the folder. CI runs the same on every push.
-3. A release is a tag `vX.Y.Z`. The release workflow builds `vicerpf_mods.dll`, writes its SHA-256 to
-   `vicerpf_mods.dll.sha256`, and attests both files with GitHub's build provenance. Check a download with
+3. Push a release branch `rel-X.Y.Z`. The release workflow builds and signs `vicerpf_mods.dll`, writes its SHA-256 to
+   `vicerpf_mods.dll.sha256`, attests both files with GitHub's build provenance and makes a draft release. Once that DLL
+   has run in the game, put the tag `vX.Y.Z` on the same commit and publish the draft. Check a download with
    `gh attestation verify vicerpf_mods.dll --repo 0x000NULL/vicerpf-modloader`. From v0.2.5 on the DLL is also signed
    (Properties, Digital Signatures).
 

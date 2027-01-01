@@ -1,7 +1,10 @@
+# Push a release branch rel-X.Y.Z: builds and signs the DLL and makes a draft of vX.Y.Z on that commit, which nobody else
+# sees. After its DLL has run in the game, the signed tag vX.Y.Z goes on the same commit and the draft is published. The
+# tag starts nothing here, so the published DLL is the one that was tested.
 name: release
 on:
   push:
-    tags: ['v*']
+    branches: ['rel-[0-9]+.[0-9]+.[0-9]+']
 permissions:
   contents: write
   id-token: write
@@ -9,10 +12,23 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
-    # the signing app's federated credential trusts this environment, since a tag name can't be matched by pattern
+    # the signing app's federated credential trusts this environment, since a branch name can't be matched by pattern
     environment: release
     steps:
       - uses: actions/checkout@v4
+      - name: the version, which has no tag and no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v" + $env:GITHUB_REF_NAME.Substring(4)
+          $tagged = git ls-remote origin "refs/tags/$tag"
+          if ($LASTEXITCODE) { throw 'the list of tags did not come' }
+          if ($tagged) { throw "$tag is tagged already" }
+          $have = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if ($LASTEXITCODE) { throw 'the list of releases did not come' }
+          if ($have -contains $tag) { throw "$tag has a release or a draft already: delete the draft to build it again" }
+          "TAG=$tag" >> $env:GITHUB_ENV
       - run: |
           cmake -S . -B build -A x64
           cmake --build build --config Release
@@ -79,4 +95,4 @@ jobs:
       - name: draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create ${{ github.ref_name }} vicerpf_mods.dll vicerpf_mods.dll.sha256 LICENSE THIRD_PARTY_NOTICES.md --draft --title "vicerpf_mods ${{ github.ref_name }}" --notes "See README.md. Check the DLL with gh attestation verify vicerpf_mods.dll --repo ${{ github.repository }}."
+        run: gh release create $env:TAG vicerpf_mods.dll vicerpf_mods.dll.sha256 LICENSE THIRD_PARTY_NOTICES.md --draft --target $env:GITHUB_SHA --title "vicerpf_mods $env:TAG" --notes "See README.md. Check the DLL with gh attestation verify vicerpf_mods.dll --repo ${{ github.repository }}."
