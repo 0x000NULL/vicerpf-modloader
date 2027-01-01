@@ -105,6 +105,27 @@ static void CALLBACK otherLoader(ULONG reason, const LoadedImage* image, void*) 
     g_otherNext = reinterpret_cast<RegisterFile>(mem);
 }
 
+// A game version whose device and streaming functions have other bytes, as the loader sees it (--off): one byte of the title's
+// GetDevice and one of its one-file registration are changed before the loader looks.
+static int g_changed = 0;
+static void CALLBACK otherVersion(ULONG reason, const LoadedImage* image, void*) {
+    static const unsigned char device[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3}, one[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xD1, 0xB2};
+    if (reason != 1 || g_changed || image->size < (64u << 20)) return;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image->base + reinterpret_cast<const IMAGE_DOS_HEADER*>(image->base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        unsigned char* p = image->base + sec[i].VirtualAddress;
+        for (DWORD j = 0; j + sizeof one <= sec[i].Misc.VirtualSize; j++) {
+            DWORD old = 0;
+            if ((memcmp(p + j, device, sizeof device) && memcmp(p + j, one, sizeof one)) || !VirtualProtect(p + j, 1, PAGE_EXECUTE_READWRITE, &old)) continue;
+            p[j] = 0x90;
+            VirtualProtect(p + j, 1, old, &old);
+            g_changed++;
+        }
+    }
+}
+
 // The loader's log; false when there is none.
 static bool logText(const std::wstring& log, std::string& all) {
     HANDLE h = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -123,6 +144,12 @@ static int logLines(const std::wstring& log, const char* text) {
     int count = 0;
     for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) count++;
     return count;
+}
+
+// Whether the loader's list of files (vicerpf_mods-files.json) has `file` from `mod` (empty: with no mod named).
+static bool onList(const std::wstring& dir, const char* file, const char* mod) {
+    const std::string line = std::string("{ \"file\": \"") + file + "\"" + (*mod ? std::string(", \"mod\": \"") + mod + "\"" : "") + " }";
+    return logLines(dir + sep + L"vicerpf_mods-files.json", line.c_str()) == 1;
 }
 
 static std::string first(HANDLE h) {
@@ -352,8 +379,10 @@ static int checkBadExe(const std::wstring& dir, const wchar_t* exe) {
     using Open = HANDLE (*)(const wchar_t*);
     std::string a = first(reinterpret_cast<Open>(GetProcAddress(game, "openIt"))(L"common.rpf"));
     bool said = logLines(log, "the executable's headers do not read: nothing hooked") == 1;
-    bool ok = a == "ORIG" && said;
-    printf("%s: with a damaged .exe, the game ran, common.rpf read %s, the log %s\n", ok ? "PASS" : "FAIL", a.c_str(), said ? "says nothing was hooked" : "does NOT say nothing was hooked");
+    const bool empty = logLines(dir + sep + L"vicerpf_mods-files.json", "\"files\": [") == 1 && logLines(dir + sep + L"vicerpf_mods-files.json", "\"file\":") == 0;
+    bool ok = a == "ORIG" && said && empty;
+    printf("%s: with a damaged .exe, the game ran, common.rpf read %s, the log %s, the list of files %s\n", ok ? "PASS" : "FAIL", a.c_str(), said ? "says nothing was hooked" : "does NOT say nothing was hooked",
+           empty ? "is empty" : "is NOT empty");
     return ok ? 0 : 1;
 }
 
@@ -439,6 +468,55 @@ static int checkTwice(const std::wstring& dir) {
     bool ok = a == "MOD" && kept && said;
     printf("%s: with two loader copies, common.rpf read %s, the first log %s, the second copy %s\n", ok ? "PASS" : "FAIL", a.c_str(),
            kept ? "kept its start" : "LOST its start", said ? "said it did nothing" : "did NOT say it did nothing");
+    return ok ? 0 : 1;
+}
+
+// harness.exe --off <folder with vicerpf_mods.dll and larp-image-test.dll>: in a title without the functions the loose and
+// streamed files need, those are turned off, so the list of files has none of them, also after the loose folder changes. A
+// loose whole archive and what a rebuilt archive holds are still read, so they stay on it.
+static int checkOff(const std::wstring& dir) {
+    const std::wstring loose = dir + sep + L"loose" + sep, files = dir + sep + L"vicerpf_mods-files.json", log = dir + sep + L"vicerpf_mods.log",
+                       late = loose + L"cmod" + sep + L"common" + sep + L"data" + sep + L"late.txt";
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    put(dir + sep + L"game" + sep + L"third.rpf", "ORIG3");
+    DeleteFileW((dir + sep + L"rpf" + sep + L"third.rpf").c_str());
+    put(dir + sep + L"vicerpf" + sep + L"mods.json", "{}");
+    put(dir + sep + L"vicerpf" + sep + L"files.txt", "common.rpf/data/version.txt\trebuilt\n");
+    put(loose + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt", "LOOSE");
+    put(loose + L"amod" + sep + L"g" + sep + L"third.rpf", "LOOSEARCH");
+    put(loose + L"amod" + sep + L"stream" + sep + L"prop_a.zdr", "STREAM");
+    DeleteFileW(late.c_str());
+    DeleteFileW(files.c_str());
+    using Notify = LONG(NTAPI*)(ULONG, void(CALLBACK*)(ULONG, const LoadedImage*, void*), void*, void**);
+    void* cookie = nullptr;
+    auto notify = reinterpret_cast<Notify>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
+    if (!notify || notify(0, otherVersion, nullptr, &cookie)) { printf("FAIL: the other version could not be set up\n"); return 1; }
+    if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
+    // before the title is there nobody knows yet
+    const bool before = onList(dir, "data/common/data/version.txt", "amod") && onList(dir, "stream/prop_a.zdr", "amod");
+    HMODULE game = LoadLibraryW((dir + sep + L"larp-image-test.dll").c_str());
+    if (!game || g_changed != 2) { printf("FAIL: the stand-in image did not load, or %d functions were changed, not 2\n", g_changed); return 1; }
+    const bool said = logLines(log, "loose files under the game's mounts turned off") == 1 && logLines(log, "loose streamed files turned off") == 1;
+    auto right = [&] {
+        return onList(dir, "data/common/data/version.txt", "rebuilt") && onList(dir, "files/third.rpf", "amod") && onList(dir, "files/common.rpf", "") &&
+               logLines(files, "stream/") == 0 && logLines(files, "\"file\": \"data/") == 1;
+    };
+    const bool after = right();
+    SetCurrentDirectoryW((dir + sep + L"game").c_str());
+    using Open = HANDLE (*)(const wchar_t*);
+    auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
+    const std::string a = first(open(L"common.rpf")), third = first(open(L"third.rpf"));
+    const int lists = logLines(log, "the list of files: ");
+    put(late, "LATE");
+    for (int i = 0; i < 50 && logLines(log, "the list of files: ") == lists; i++) Sleep(100);
+    const bool again = logLines(log, "the list of files: ") > lists && right();
+    DeleteFileW(late.c_str());
+    for (auto& f : {loose + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt", loose + L"amod" + sep + L"g" + sep + L"third.rpf",
+                    loose + L"amod" + sep + L"stream" + sep + L"prop_a.zdr"}) DeleteFileW(f.c_str());  // the folder is used again
+    const bool ok = before && said && after && again && a == "MOD" && third == "LOOSEARCH";
+    printf("%s: with loose and streamed files off, the log %s, the list of files %s at load, %s once they are off, %s after a change of the folder; common.rpf read %s, third.rpf %s\n", ok ? "PASS" : "FAIL",
+           said ? "says so" : "does NOT say so", before ? "right" : "WRONG", after ? "right" : "WRONG", again ? "right" : "WRONG", a.c_str(), third.c_str());
     return ok ? 0 : 1;
 }
 
@@ -1196,6 +1274,8 @@ static int checkPatch(const std::wstring& dir, const wchar_t* exe) {
     SetCurrentDirectoryW(game.c_str());
     auto open = reinterpret_cast<Open>(GetProcAddress(title, "openIt"));
     int bad = 0;
+    // a patched file is on the list, one whose only patches were refused is not
+    if (!onList(dir, "files/big.rpf", "amod") || onList(dir, "files/other.rpf", "amod")) bad++, printf("FAIL: the list of files is wrong about the patched files\n");
     auto readAt = [](HANDLE h, DWORD off, DWORD n) {
         char b[256] = {};
         DWORD got = 0;
@@ -1274,6 +1354,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);
+    if (argc == 3 && wcscmp(argv[1], L"--off") == 0) return checkOff(argv[2]);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
     if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3], false);
     if (argc == 4 && wcscmp(argv[1], L"--mapped-onlyg") == 0) return checkMapped(argv[2], argv[3], true);
@@ -1320,6 +1401,20 @@ int wmain(int argc, wchar_t** argv) {
         }
         put(list, text.c_str());
     }
+    // what vicerpf writes about the insides of the rebuilt archives; notthere.rpf and new.rpfx are not in rpf\, a line with no end is a cut file
+    // (=stale: it is older than mods.json, so it says nothing)
+    const bool oldList = wcscmp(mode, L"stale") == 0;
+    const std::wstring told = dir + sep + L"vicerpf" + sep + L"files.txt";
+    put(dir + sep + L"vicerpf" + sep + L"mods.json", "{}");
+    put(told, "common.rpf/data/Ped \"a\".txt\tmy \"best\" mod\ncommon.rpf/data/version.txt\trebuilt\n"
+                                                    "added/new.rpf/x.ytd\tmy mod\nnotthere.rpf/a.txt\tmy mod\nadded/new.rpfx/a.txt\tmy mod\ncommon.rpf/data/cut.txt\tmy");
+    if (oldList) {
+        HANDLE h = CreateFileW(told.c_str(), FILE_WRITE_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, 0, nullptr);
+        const FILETIME before = {0, 0x01D00000};
+        SetFileTime(h, nullptr, nullptr, &before);
+        CloseHandle(h);
+    }
+    DeleteFileW((dir + sep + L"vicerpf_mods-files.json").c_str());
     // loose files: made for HARNESS_LOOSE, removed otherwise (the build folder is reused between runs)
     wchar_t loose[8] = {};
     GetEnvironmentVariableW(L"HARNESS_LOOSE", loose, 8);
@@ -1534,6 +1629,16 @@ int wmain(int argc, wchar_t** argv) {
     const bool firstOk = !stream || firstPass == std::string("raw:prop_a arc:prop_b arc:tex_c raw!prop_ver arc:prop_ver arc:prop_res raw!late_d arc!late_d ") +
                                                      (startup ? "raw:prop_twice raw!prop_wrong raw:prop_new " : "");
     char rl[16] = "", rv[16] = "";
+    // the list of files: at load, and again after the rescan below
+    const std::wstring& mine = dir;
+    bool filesOk = onList(mine, "files/common.rpf", "") && onList(mine, "files/added/new.rpf", "") &&
+                   onList(mine, "data/common/data/ped \\\"a\\\".txt", "my \\\"best\\\" mod") != oldList && onList(mine, "files/added/new.rpf/x.ytd", "my mod") != oldList &&
+                   logLines(dir + sep + L"vicerpf_mods-files.json", "notthere") == 0 && logLines(dir + sep + L"vicerpf_mods-files.json", "cut.txt") == 0 && logLines(dir + sep + L"vicerpf_mods-files.json", "new.rpfx") == 0 &&
+                   logLines(dir + sep + L"vicerpf_mods-files.json", "data/common/data/version.txt") == (loose[0] || !oldList) &&
+                   onList(mine, "data/common/data/version.txt", loose[0] ? "amod" : "rebuilt") == (loose[0] || !oldList) &&
+                   onList(mine, "data/platform/data/other.txt", "bmod") == (loose[0] != 0) && onList(mine, "files/third.rpf", "amod") == looseArchive &&
+                   onList(mine, "stream/prop_a.zdr", "amod") == stream && onList(mine, "stream/prop_new.zdr", "amod") == stream &&
+                   logLines(dir + sep + L"vicerpf_mods-files.json", "prop_bad") == 0;
     if (rescan) {
         put(late, "LATE");
         DeleteFileW(looseFiles[0].path.c_str());
@@ -1542,6 +1647,8 @@ int wmain(int argc, wchar_t** argv) {
             readV("common:/data/late.txt", true, rl);
             readV("common:/data/version.txt", true, rv);
         }
+        for (int i = 0; i < 20 && !onList(mine, "data/common/data/late.txt", "cmod"); i++) Sleep(100);
+        filesOk = filesOk && onList(mine, "data/common/data/late.txt", "cmod") && onList(mine, "data/common/data/version.txt", "bmod");
     }
     ntRead(open(L"common.rpf"));
     // a handle reopened from the rebuilt file's (larp's DirectStorage reads that way): its read is logged too
@@ -1623,9 +1730,10 @@ int wmain(int argc, wchar_t** argv) {
     const bool windowsKept = logLines(log, "Windows' CreateFileW at ") == 0;
     // the entry point's bytes as the file has them, and the start-up behind it hooked instead
     bool entryOk = entryKept(game, image) && logLines(log, "left as it is; the start-up it goes on to, at ") == 1;
-    bool ok = entryOk && windowsKept && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk;
+    bool ok = entryOk && windowsKept && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched == wantOff && hostOk && readsOk && looseOk && listOk && attributesOk && filesOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
+    printf("; the list of files %s", filesOk ? "right" : "WRONG");
     if (exe) printf("; by full path: common.rpf read %s, the store (\\\\?\\) read %s, the pack's store read %s", ha.c_str(), hs.c_str(), hp.c_str());
     printf("; reads logged: %d whole (ReadFile), %d by NtReadFile, %d through a reopened handle", whole, straight, reopened);
     printf("; loose (%S): common:/data/version.txt read %s, in other case %s, platform:/ %s, a file no mod has %s, a write %s, update:/ %s, third.rpf %s",

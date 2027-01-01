@@ -433,6 +433,41 @@ loader), the log says so instead of reporting unexpected bytes. When ragetools' 
 folder, the log says so too: it serves the mods in the game's own `mods` folder, and where one of them changes a
 file a rebuilt archive holds, the game reads or_loader's. `vicerpf mod list --game` names those files.
 
+## The list of files
+
+At each start, and when the loose folder changes, the loader writes `vicerpf_mods-files.json` beside itself. It lists
+every file of the game that a mod here changes, and the mod. Another loader or a mod manager can read it and say when
+two mods change the same file.
+
+```json
+{
+  "schema": "served-files/1",
+  "loader": "vicerpf_mods.dll",
+  "files": [
+    { "file": "data/common/data/version.txt", "mod": "better signs" },
+    { "file": "files/data/ttdb/ui/hud.ttpf", "mod": "better signs" },
+    { "file": "stream/prop_bench.zdr", "mod": "benches" }
+  ]
+}
+```
+
+`file` is in lower case with `/` between its parts. It starts with where the game finds the file:
+
+- `data/<name>/` is inside one of the archives in the game folder: `data/common/data/version.txt` is `data/version.txt`
+  in `common.rpf`, which the game opens as `common:/data/version.txt`.
+- `files/` is a file in the game folder, or deeper inside one of its archives.
+- `stream/` is a loose streamed file, by its name.
+
+`mod` is the mod's folder in `loose`, or the name vicerpf installed it under. It's left out when the loader only knows
+that the file was rebuilt. Where two mods here have the same file, only the one the game gets is listed. When several
+mods patch parts of one file, the game gets all of them, but only the first mod is named. A rebuilt
+archive's own changes are listed when vicerpf installed them: it writes them to `vicerpf\files.txt` in the mods folder.
+A streamed file the game refuses later is still on the list; the log says it was refused.
+
+When the loader can't find the game's functions for loose or streamed files, it turns those off and takes them off the
+list. When it can't read the game's headers, it hooks nothing and the list is empty. Files stay on the list when only
+patches are turned off, or when the hook for streamed files or on the game's start fails. The log says it then.
+
 ## What's been run
 
 All of this is Xbox 1.0.2.1. The first four entries are under VIctory, the next seven under larp, then

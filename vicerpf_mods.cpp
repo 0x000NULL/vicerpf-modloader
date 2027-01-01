@@ -139,6 +139,7 @@ std::wstring g_looseRoot;
 bool g_signatureOn = false;     // the game checks archives' signatures: a loose .rpf found later waits for a restart
 std::atomic<void**> g_relativeVtable{nullptr};
 void* g_localDevice = nullptr;
+bool g_mountsOff = false, g_allOff = false;  // what the title has no place for is off, and off the list of files: writeServed
 
 std::string utf8(const std::wstring& s) {
     int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
@@ -262,6 +263,7 @@ void findLoose(bool later) {
 
 // A rescan after the loose folder changes, once it has been quiet for a second (a mod being copied in changes it many
 // times): files added, changed or taken out are used for what the game opens from then on.
+void writeServed();
 DWORD WINAPI watchLoose(void*) {
     HANDLE ch = FindFirstChangeNotificationW(g_looseRoot.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                                              FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
@@ -274,6 +276,7 @@ DWORD WINAPI watchLoose(void*) {
             if (!FindNextChangeNotification(ch)) return 0;
         } while (WaitForSingleObject(ch, 1000) == WAIT_OBJECT_0);
         findLoose(true);
+        writeServed();
     }
     return 0;
 }
@@ -1611,10 +1614,11 @@ void hookDevices(uint8_t* base) {
     logf(L"loose files: GetDevice %zu found, local device %p, FixName %zu found, %zu vtable candidates", gd.size(), g_localDevice, fix.size(), ctors.size());
     if (gd.size() != 1 || !g_localDevice || !g_fixName || ctors.empty()) {
         logf(L"loose files under the game's mounts turned off: the game's device functions were not found");
+        g_mountsOff = true;
         return;
     }
     relativeReady();
-    hook(base + gd[0], reinterpret_cast<void*>(&hkGetDevice), &g_getDevice, L"GetDevice");
+    g_mountsOff = !hook(base + gd[0], reinterpret_cast<void*>(&hkGetDevice), &g_getDevice, L"GetDevice");
 }
 
 // ---- streamed assets: loose\<mod>\stream\... (any folders below). The game registers each streamed file of an archive
@@ -2164,6 +2168,89 @@ void findPatches() {
     }
 }
 
+// The mod a loose file is from: its folder in loose\.
+std::string looseMod(const std::wstring& file) {
+    const size_t at = g_looseRoot.size() + 1;
+    return file.size() > at ? utf8(file.substr(at, file.find(kSep, at) - at)) : std::string();
+}
+
+// "common.rpf/data/version.txt" as the list has it: data/common/data/version.txt (a file of the archive the game opens as
+// common:/); any other path below the game folder is files/<path>.
+std::string servedName(std::string path) {
+    for (auto& c : path) c = c == '\\' ? '/' : static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    const size_t at = path.find(".rpf/");
+    return at < path.find('/') ? "data/" + path.substr(0, at) + path.substr(at + 4) : "files/" + path;
+}
+
+std::string jsonText(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        char b[8];
+        if (static_cast<unsigned char>(c) < 0x20) snprintf(b, sizeof b, "\\u%04x", c), out += b;
+        else out += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+    }
+    return out + '"';
+}
+
+// vicerpf_mods-files.json beside the DLL: every file of the game this loader has another version of, with the mod it is
+// from, so that another loader or a mod manager can name a file both change (README, "The list of files"). Written at
+// each start, again once the title is hooked (what was turned off comes off it), and when the loose folder changes. What is
+// inside a rebuilt archive is from vicerpf\files.txt, which vicerpf writes: `<path through the archives>\t<mod>` a line. It
+// writes that after its own mods.json, so an older one is from before the mods changed and is left out.
+void writeServed() {
+    std::map<std::string, std::string> served;  // the first one that says a file is the one that is used
+    std::lock_guard<std::mutex> lock(g_looseLock);
+    const std::wstring list = g_dir + kSep + L"vicerpf" + kSep + L"files.txt";
+    WIN32_FILE_ATTRIBUTE_DATA told, mods;
+    const bool fits = GetFileAttributesExW(list.c_str(), GetFileExInfoStandard, &told) &&
+                      GetFileAttributesExW((g_dir + kSep + L"vicerpf" + kSep + L"mods.json").c_str(), GetFileExInfoStandard, &mods) &&
+                      CompareFileTime(&told.ftLastWriteTime, &mods.ftLastWriteTime) >= 0;
+    if (FILE* f = fits ? _wfsopen(list.c_str(), L"rb", _SH_DENYNO) : nullptr) {
+        char line[2048];
+        while (fgets(line, sizeof line, f)) {
+            char* tab = strchr(line, '\t');
+            char* end = strchr(line, '\n');
+            if (!tab || !end) continue;
+            const std::string path(line, tab);
+            // only what a file the loader has holds: an archive can be taken out of rpf\ by hand
+            bool there = false;
+            for (auto& m : g_mods) {
+                std::string have = utf8(m.first.substr(1));
+                for (auto& c : have) c = c == '\\' ? '/' : c;
+                there = there || (path.compare(0, have.size(), have) == 0 && (path.size() == have.size() || path[have.size()] == '/'));
+            }
+            if (there) served.emplace(servedName(path), std::string(tab + 1, end));
+        }
+        fclose(f);
+    }
+    for (auto& m : g_mods) served.emplace(servedName(utf8(m.first.substr(1))), "");
+    if (const LooseIndex* idx = g_index.load()) {
+        if (!g_mountsOff) for (auto& f : idx->files) {
+            const size_t colon = f.first.find(':');
+            served["data/" + f.first.substr(0, colon) + f.first.substr(colon + 1)] = looseMod(f.second->dir);
+        }
+        for (auto& f : idx->whole) served.emplace(servedName(utf8(f.first.substr(1))), looseMod(f.second));
+    }
+    for (auto& f : g_stream) served.emplace("stream/" + utf8(lower(f.file.substr(f.file.find_last_of(kSep) + 1))), looseMod(f.file));
+    for (auto& f : g_patched)
+        for (auto& p : f->patches) served.emplace(servedName(utf8(f->path.substr(1))), looseMod(p->file));
+    if (g_allOff) served.clear();
+    std::string out = "{\n  \"schema\": \"served-files/1\",\n  \"loader\": \"vicerpf_mods.dll\",\n  \"files\": [";
+    const char* comma = "\n";
+    for (auto& f : served) {
+        out += comma + ("    { \"file\": " + jsonText(f.first)) + (f.second.empty() ? "" : ", \"mod\": " + jsonText(f.second)) + " }";
+        comma = ",\n";
+    }
+    out += "\n  ]\n}\n";
+    // under another name first, so nobody reads half a list
+    const std::wstring to = g_dir + kSep + L"vicerpf_mods-files.json", tmp = to + L".tmp";
+    FILE* f = _wfsopen(tmp.c_str(), L"wb", _SH_DENYRW);
+    bool ok = f && fwrite(out.data(), 1, out.size(), f) == out.size();
+    if (f) ok = fclose(f) == 0 && ok;
+    ok = ok && MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+    logf(ok ? L"the list of files: %zu in %s" : L"the list of files (%zu) could not be written: %s", served.size(), to.c_str());
+}
+
 uint8_t* g_base = nullptr;
 using Entry = void* (*)(void*, void*, void*, void*);
 Entry g_entry = nullptr;
@@ -2298,17 +2385,20 @@ void install(uint8_t* base, bool bound = false) {
     readLayout(base);
     if (!g_entryRva) {
         logf(L"no entry point found: nothing hooked");
-        return;
+        g_allOff = true;
+        return writeServed();
     }
     g_signatureOn = allSigned();
     if (!g_signatureOn) patchSignatureCheck(base);
     if (MH_Initialize() != MH_OK) {
         logf(L"MinHook did not start");
-        return;
+        g_allOff = true;
+        return writeServed();
     }
     if (g_index.load()) findPatches();
     hookDevices(base);
     hookStreams(base);
+    writeServed();
     if (g_index.load()) CloseHandle(CreateThread(nullptr, 0, watchLoose, nullptr, 0, nullptr));
     if (bound) {
         g_titleFirst = true;
@@ -2438,6 +2528,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     g_looseRoot = g_dir + kSep + L"loose";
     if (GetFileAttributesW(g_looseRoot.c_str()) & FILE_ATTRIBUTE_DIRECTORY && GetFileAttributesW(g_looseRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
         findLoose(false), findStream();
+    writeServed();
     otherLoaders();
     // shortcut: a PC build is untested until there is one
     uint8_t* game = mappedGame();
