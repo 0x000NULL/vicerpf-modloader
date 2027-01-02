@@ -299,7 +299,7 @@ std::wstring normParts(const wchar_t* path) {
 // open the game's files from counts before the one taken from the .exe (see askLayer).
 std::atomic<const std::wstring*> g_layerDir{nullptr};
 std::atomic<bool> g_opensDirect{false};  // no layer to ask: the title calls Windows' own CreateFileW (see learnFolder)
-bool isThere(const wchar_t* path);
+bool isThere(const wchar_t* path, bool ours = false);
 std::wstring belowGame(const wchar_t* path) {
     std::wstring out = normParts(path);
     const std::wstring* layer = g_layerDir.load();
@@ -361,7 +361,6 @@ void findReal() {
     g_realCreate2 = reinterpret_cast<Create2>(GetProcAddress(kb, "CreateFile2"));
     wchar_t vol[MAX_PATH];
     if (GetVolumeNameForVolumeMountPointW(L"G:\\", vol, MAX_PATH)) g_volumeG = vol;
-    logf(L"rebuilt files on drive G: open through Windows' own CreateFileW%s%s", g_volumeG.empty() ? L"" : L", by its volume ", g_volumeG.c_str());
 }
 
 // A rebuilt file on drive G:: the path to open it by (through the volume when there is one), and Windows' own
@@ -369,6 +368,8 @@ void findReal() {
 const wchar_t* onDriveG(const wchar_t* mod) {
     if (!mod || towupper(mod[0]) != L'G' || mod[1] != L':' || mod[2] != L'\\') return nullptr;
     std::call_once(g_realOnce, findReal);
+    static std::once_flag said;
+    std::call_once(said, [] { logf(L"rebuilt files on drive G: open through Windows' own CreateFileW%s%s", g_volumeG.empty() ? L"" : L", by its volume ", g_volumeG.c_str()); });
     if (g_volumeG.empty()) return mod;
     thread_local std::wstring out;
     out = g_volumeG + (mod + 3);
@@ -825,6 +826,73 @@ bool fallBack(HANDLE h, const wchar_t* mod, const wchar_t* path) {
     return true;
 }
 
+// Whether H, which the layer opened, is another file than the rebuilt one at MOD. Windows is asked about both, and when it can't
+// say, H counts as the rebuilt file.
+bool isAnother(HANDLE h, const wchar_t* mod) {
+    const DWORD before = GetLastError();
+    std::call_once(g_realOnce, findReal);
+    BY_HANDLE_FILE_INFORMATION theirs{}, ours{};
+    bool another = false;
+    if (g_realCreateW && GetFileInformationByHandle(h, &theirs)) {
+        HANDLE m = g_realCreateW(mod, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (m != INVALID_HANDLE_VALUE) {
+            another = GetFileInformationByHandle(m, &ours) && (ours.dwVolumeSerialNumber != theirs.dwVolumeSerialNumber ||
+                                                               ours.nFileIndexHigh != theirs.nFileIndexHigh || ours.nFileIndexLow != theirs.nFileIndexLow);
+            CloseHandle(m);
+        }
+    }
+    SetLastError(before);
+    return another;
+}
+
+// A layer's own CreateFileW may take no path but the game's (G:\...), and then a rebuilt file that is there doesn't open
+// through it. The file's own path goes first, as the layers' DirectStorage expects. Then the game's: the layer turns it
+// into one in its game folder and opens that through Windows, and where that is hooked (hkWindowsCreateW) it gets the
+// rebuilt file, with a handle the layer knows. A layer may also look at that one and give another, so its handle is
+// checked (isAnother). Then Windows' own function, as for a mods folder on drive G:. The game's
+// own file is the last one. LAYER opens the game's path through the layer, WINDOWS the rebuilt file through Windows.
+thread_local const wchar_t* t_sentOn = nullptr;  // the rebuilt file hkWindowsCreateW opened last on this thread
+
+template <class Layer, class Windows>
+HANDLE openAnotherWay(const wchar_t* mod, const wchar_t* path, Layer layer, Windows windows) {
+    const DWORD error = GetLastError();
+    HANDLE stock = INVALID_HANDLE_VALUE;
+    DWORD stockError = error;
+    bool asked = false;
+    auto ask = [&] {
+        asked = true;
+        t_sentOn = nullptr;
+        SetLastError(0);
+        stock = layer();
+        stockError = GetLastError();
+    };
+    if (isThere(mod, true)) {
+        if (g_windowsCreateW) {
+            ask();
+            if (stock != INVALID_HANDLE_VALUE && t_sentOn == mod && !isAnother(stock, mod)) {
+                logf(L"  the layer doesn't open it by that path (error %lu), so it was asked for %s and opened the rebuilt file", error, path);
+                SetLastError(stockError);
+                return stock;
+            }
+        }
+        std::call_once(g_realOnce, findReal);
+        HANDLE h = windows();
+        const DWORD opened = GetLastError();
+        if (h != INVALID_HANDLE_VALUE) {
+            logf(L"  the layer doesn't open it by that path (error %lu), so it is opened through Windows' own function", error);
+            if (stock != INVALID_HANDLE_VALUE) CloseHandle(stock);
+            remember(h, mod);
+            SetLastError(opened);
+            return h;
+        }
+    }
+    SetLastError(error);
+    fallBack(INVALID_HANDLE_VALUE, mod, path);
+    if (!asked) ask();
+    SetLastError(stockError);
+    return stock;
+}
+
 // Which folder the layer opens the game's files from. The .exe doesn't always say: larp-more-better 0.9.1 runs the title
 // from the layer's own folder and opens the archives from another one. So the layer is asked: common.rpf and appdata0.rpf,
 // which every copy of the game has, are opened as G:\ paths through its own CreateFileW, and the paths that reach Windows'
@@ -918,7 +986,12 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
     const wchar_t* onG = onDriveG(mod);
     HANDLE h = onG && g_realCreateW ? g_realCreateW(onG, access, modShare, sa, disp, flags, tmpl)
                                     : g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
-    if (fallBack(h, mod, path)) return g_createW(path, access, share, sa, disp, flags, tmpl);
+    if (mod && h == INVALID_HANDLE_VALUE)
+        return openAnotherWay(mod, path, [&] { return g_createW(path, access, share, sa, disp, flags, tmpl); },
+                              [&] {  // onDriveG again: the layer may have come through here since, and the text onG points to is then gone
+                                  const wchar_t* at = onDriveG(mod);
+                                  return g_realCreateW ? g_realCreateW(at ? at : mod, access, modShare, sa, disp, flags, tmpl) : INVALID_HANDLE_VALUE;
+                              });
     remember(h, mod);
     if (!mod) rememberPatched(h, patchedFor(path, access));
     return h;
@@ -982,6 +1055,7 @@ HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURI
     logf(L"open (Windows) %s\n  -> %s", path, mod);
     HANDLE h = g_windowsCreateW(mod, access, share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, disp, flags, tmpl);
     if (fallBack(h, mod, path)) return g_windowsCreateW(path, access, share, sa, disp, flags, tmpl);
+    t_sentOn = mod;
     remember(h, mod);
     return h;
 }
@@ -992,7 +1066,12 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
     const wchar_t* onG = onDriveG(mod);
     HANDLE h = onG && g_realCreate2 ? g_realCreate2(onG, access, modShare, disp, params) : g_create2(mod ? mod : path, access, modShare, disp, params);
-    if (fallBack(h, mod, path)) return g_create2(path, access, share, disp, params);
+    if (mod && h == INVALID_HANDLE_VALUE)
+        return openAnotherWay(mod, path, [&] { return g_create2(path, access, share, disp, params); },
+                              [&] {  // as in hkCreateW
+                                  const wchar_t* at = onDriveG(mod);
+                                  return g_realCreate2 ? g_realCreate2(at ? at : mod, access, modShare, disp, params) : INVALID_HANDLE_VALUE;
+                              });
     remember(h, mod);
     if (!mod) rememberPatched(h, patchedFor(path, access));
     return h;
@@ -1016,10 +1095,11 @@ const wchar_t* attributesPath(const wchar_t* path) {
     return onG ? onG : mod;
 }
 
-// Whether `path` itself is there, by Windows' answer and not the loader's.
-bool isThere(const wchar_t* path) {
+// Whether `path` itself is there, by Windows' answer and not the loader's. OURS: it is one in the mods
+// folder, so Windows' own function is asked (a layer's may take the game's paths only).
+bool isThere(const wchar_t* path, bool ours) {
     const DWORD before = GetLastError();
-    const AttributesW ask = g_attributesW ? g_attributesW : g_realAttributesW;
+    const AttributesW ask = ours && g_realAttributesW ? g_realAttributesW : g_attributesW ? g_attributesW : g_realAttributesW;
     const bool there = ask && ask(path) != INVALID_FILE_ATTRIBUTES;
     SetLastError(before);
     return there;

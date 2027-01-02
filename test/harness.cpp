@@ -278,6 +278,43 @@ static int checkVodka(const std::wstring& dir) {
     return ok ? 0 : 1;
 }
 
+// harness.exe --onlyg <folder with vicerpf_mods.dll and larp-image-vodka.dll>: a layer whose CreateFileW takes the game's
+// paths only (fakevodka.dll with HARNESS_VODKA_ONLY_G), the mods folder on any drive, and the mods loaded before the title.
+// A rebuilt file and one only the mods folder has are there, so they have to be read, and the log must not say that the
+// game's own was opened. It has to for a rebuilt file that is gone by then.
+static int checkOnlyG(const std::wstring& dir) {
+    const std::wstring g = L"G:" + sep, added = L"added" + sep + L"new.rpf", log = dir + sep + L"vicerpf_mods.log";
+    put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
+    put(dir + sep + L"rpf" + sep + L"gone.rpf", "MODGONE");
+    put(dir + sep + L"rpf" + sep + added, "ADDED");
+    put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
+    put(dir + sep + L"game" + sep + L"gone.rpf", "ORIGGONE");
+    put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
+    SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
+    SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", L"1");
+    DeleteFileW(log.c_str());
+    HMODULE game = LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str()) ? LoadLibraryW((dir + sep + L"larp-image-vodka.dll").c_str()) : nullptr;
+    if (!game) { printf("FAIL: the loader or the stand-in did not load (error %lu)\n", GetLastError()); return 1; }
+    auto open = reinterpret_cast<HANDLE (*)(const wchar_t*)>(GetProcAddress(game, "openIt"));
+    const std::string a = first(open((g + L"common.rpf").c_str())), b = first(open((g + L"other.rpf").c_str())), n = first(open((g + added).c_str()));
+    std::string wrong;
+    auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
+    for (const std::wstring& f : {std::wstring(L"common.rpf"), added}) sameAttributes(ask, g + f, dir + sep + L"rpf" + sep + f, true, wrong);
+    const int windows = logLines(log, "so it is opened through Windows' own function"), early = logLines(log, "did not open");
+    DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
+    const std::string c = first(open((g + L"gone.rpf").c_str()));
+    SetLastError(0);
+    const HANDLE none = open((g + L"missing.rpf").c_str());
+    const DWORD error = GetLastError();
+    const int late = logLines(log, "did not open");
+    DeleteFileW((dir + sep + L"game" + sep + L"gone.rpf").c_str());
+    const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && c == "ORIGGONE" && wrong.empty() && windows == 2 && early == 0 && late == 1 && none == INVALID_HANDLE_VALUE && error == ERROR_PATH_NOT_FOUND;
+    printf("%s: with a layer that takes the game's paths only, common.rpf read %s, other.rpf read %s, an added one read %s, one that is gone read %s, attributes %s%s, "
+           "opened through Windows %d, said to be the game's own %d and then %d, a file nobody has %s (error %lu)\n",
+           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), c.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), windows, early, late, none == INVALID_HANDLE_VALUE ? "not opened" : "OPENED", error);
+    return ok ? 0 : 1;
+}
+
 // harness.exe --badexe <folder with vicerpf_mods.dll and larp-image-test.dll> <folder>\game\bad.exe: the title's .exe
 // on the command line is damaged (its e_lfanew points far past the file's end). The loader must not fault reading it:
 // it hooks nothing, says so in its log, and the title opens its own common.rpf, not the rebuilt one.
@@ -497,6 +534,8 @@ static int checkOwn(const std::wstring& from) {
     const std::wstring packStore = L"pack" + sep + L"core_restofworld" + sep + store, g = L"G:" + sep, second = root + sep + L"second" + sep + L"common.rpf";
     put(mods + sep + L"rpf" + sep + L"common.rpf", "MOD");
     put(mods + sep + L"rpf" + sep + store, "MODUI");
+    const std::wstring added = L"added" + sep + L"new.rpf";
+    put(mods + sep + L"rpf" + sep + added, "ADDED");
     put(game + sep + L"common.rpf", "ORIG");
     put(game + sep + store, "ORIGUI");
     put(game + sep + packStore, "PACKUI");
@@ -541,6 +580,12 @@ static int checkOwn(const std::wstring& from) {
     // Darner with the game in another folder, its opens in the order of a real log
     const std::vector<Open> darners = {{L"t" + game + sep + L"appdata0.rpf", "APP"}, {L"t" + game + sep + L"common.rpf", "ORIG"}, {L"t" + game + sep + L"audio.rpf", "MODAUDIO"},
                                        {L"t" + game + sep + L"audio.rpf", "MODAUDIO"}, {L"t" + game + sep + L"." + sep + store, "ORIGUI"}};
+    // a layer that takes the game's paths only: asked for the game's own file it gets the rebuilt one from Windows. One the
+    // game folder doesn't have, and an open by CreateFile2, go through Windows' own function
+    const std::vector<Open> onlyG = {{L"t" + g + L"common.rpf", "MOD"}, {L"t" + g + store, "MODUI"}, {L"t" + g + packStore, "PACKUI"}, {L"t" + g + added, "ADDED"},
+                                     {L"2" + g + L"common.rpf", "MOD"}, {L"2" + g + added, "ADDED"}, {L"w" + game + sep + L"common.rpf", "MOD"}};
+    // the same, but it looks at the file it gets from Windows and then gives the game's own one
+    const std::vector<Open> looks = {{L"t" + g + L"common.rpf", "MOD"}, {L"t" + g + store, "MODUI"}, {L"t" + g + packStore, "PACKUI"}};
     // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
     const struct { const char* what; bool apart, named, split; const std::vector<Open>& opens; int sent, alone; const char* line; } cases[] = {
         {"in another folder, no layer to ask", true, false, false, direct, 0, 0, "the game opens its files from"},
@@ -552,13 +597,17 @@ static int checkOwn(const std::wstring& from) {
         {"in another folder than the game", true, false, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder, the title's own open first", true, false, false, titleOpensFirst, 3, 4, "the layer opens the game's files from"},
         {"in another folder, the layer holding its lock", true, false, false, locked, 3, 5, "the layer didn't say in two seconds"},
+        {"in another folder, the layer takes the game's paths only", true, false, false, onlyG, 3, 1, "the layer opens the game's files from"},
+        {"in another folder, the layer takes the game's paths only and gives another file than it looked at", true, false, false, looks, 2, 1, "the layer opens the game's files from"},
         {"in another folder, the layer's folder not told", true, false, true, unknown, 0, 7, "opens the game's files from can't be told"}};
     int bad = 0;
     for (auto& c : cases) {
-        const bool apart = c.apart, isDarner = &c.opens == &darners;
+        const bool apart = c.apart, isDarner = &c.opens == &darners, isLooks = &c.opens == &looks, isOnlyG = &c.opens == &onlyG || isLooks;
         const bool noLayer = isDarner || &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
         const std::wstring& modsAt = isDarner ? darnerMods : mods;
         SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
+        SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", isOnlyG ? L"1" : nullptr);
+        SetEnvironmentVariableW(L"HARNESS_VODKA_LOOKS", isLooks ? L"1" : nullptr);
         const std::wstring exe = (isDarner ? native : apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = modsAt + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
         std::wstring line = L"\"" + exe + L"\" \"" + modsAt + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(noLayer ? L"+" : L"-"));
@@ -592,12 +641,16 @@ static int checkOwn(const std::wstring& from) {
         const int sent = all - alone, folder = logLines(log, c.line);
         // left alone in each: the pack's store (twice, as the title's own open ends there too) and the archive in the second
         // folder and in bin
-        const bool ok = code == 0 && got == want && said == 1 && sent == c.sent && alone == c.alone && folder == 1;
-        printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows sent on %d, left alone %d, the line about the folder %d, exit %lu\n", ok ? "PASS" : "FAIL",
-               c.what, got.c_str(), want.c_str(), sent, alone, folder, code);
+        const int asked = logLines(log, "so it was asked for "), windows = logLines(log, "so it is opened through Windows' own function"), own = logLines(log, "did not open");
+        const bool ways = asked == (isOnlyG && !isLooks ? 2 : 0) && windows == (isLooks ? 2 : isOnlyG ? 3 : 0) && own == 0;
+        const bool ok = code == 0 && got == want && said == 1 && sent == c.sent && alone == c.alone && folder == 1 && ways;
+        printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows sent on %d, left alone %d, the line about the folder %d, asked for the game's path %d, through Windows' own function %d, said to be the game's own %d, exit %lu\n", ok ? "PASS" : "FAIL",
+               c.what, got.c_str(), want.c_str(), sent, alone, folder, asked, windows, own, code);
         bad += !ok;
     }
     SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", nullptr);
+    SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", nullptr);
+    SetEnvironmentVariableW(L"HARNESS_VODKA_LOOKS", nullptr);
     return bad ? 1 : 0;
 }
 
@@ -1174,6 +1227,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"--onlyg") == 0) return checkOnlyG(argv[2]);
     if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);

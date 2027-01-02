@@ -118,6 +118,14 @@ game (under larp, 2026-12-22) props from two added archives drew.
 The rebuilt files are listed once, when the loader is loaded. One of them might not open later, because an uninstall
 or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
 so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
+
+A layer's `CreateFileW` may open the game's own paths (`G:\...`) and no others. Then a rebuilt file that is there doesn't
+open through it (error 3), and the loader tries two more ways. Where Windows' `CreateFileW` is hooked too, it asks the
+layer for the game's path, and the hook gives the layer the rebuilt file. The log says `so it was asked for` and the path.
+If that isn't the rebuilt file, or there is no such hook, the loader opens it with Windows' own function, and the log says
+`so it is opened through Windows' own function`. Only when that fails too does the game get its own file. This is checked
+with a stand-in (`harness.exe --onlyg` and `--own`). It hasn't been tried in the game yet.
+
 An `.rpf` that is empty or starts with zeros, as a copy that stopped leaves, isn't used at all, and the log says so.
 
 ## Loose files
@@ -538,6 +546,11 @@ DLL named `victory-image-test.dll`. What it checks:
   `fakevodka.dll`, which sends every `G:\` path below the game folder, as VODKA's `CreateFileW` does: `G:\common.rpf`
   has to read the rebuilt copy on G:, and its attributes have to be that copy's.
   It's skipped where G: is in use already, and CI requires it to pass
+- with `--onlyg`, the title's `CreateFileW` takes `G:\` paths and no others, and the mods folder is on a real drive.
+  `common.rpf` and an archive only the mods folder has have to read the rebuilt copies, opened with Windows' own function.
+  One that is deleted while the game runs has to read the game's own, and only then may the log say so. `--own` has the
+  same layer with Windows' `CreateFileW` hooked, where the layer has to be asked for the game's path first, and one that
+  looks at the rebuilt file but gives the game's own, which has to be noticed
 - with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
   line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes
   here

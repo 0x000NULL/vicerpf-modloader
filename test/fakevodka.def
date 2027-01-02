@@ -1,6 +1,7 @@
 LIBRARY fakevodka
 EXPORTS
     CreateFileW=fakeCreateFileW
+    CreateFile2=fakeCreateFile2
     GetFileAttributesW=fakeAttributesW
     GetFileAttributesExW=fakeAttributesExW
     lockedOpen
