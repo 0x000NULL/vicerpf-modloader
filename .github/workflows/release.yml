@@ -62,6 +62,8 @@ jobs:
           # the title mapped and bound before the loader is loaded, with other threads running
           & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
           & "$d\harness.exe" --mapped-onlyg $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
+          # the mods first, and a launcher that opens the archives itself: as before, logged, sent to the rebuilt files
+          foreach ($w in '-', 'log', 'on') { & "$d\harness.exe" --windows $d "$d\game\title.exe" $w; if ($LASTEXITCODE) { exit 1 } }
       # Signed with Azure Artifact Signing once the repo variable ARTIFACT_SIGNING_ACCOUNT is set (with the variables
       # ARTIFACT_SIGNING_ENDPOINT and ARTIFACT_SIGNING_PROFILE and the secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and
       # AZURE_SUBSCRIPTION_ID); until then the DLL goes out unsigned, as before. Signed before it is hashed and attested.

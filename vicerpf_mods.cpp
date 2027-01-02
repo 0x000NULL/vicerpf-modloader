@@ -19,6 +19,7 @@
 #include <winternl.h>
 #include <psapi.h>
 #include <share.h>
+#include <intrin.h>
 #include <MinHook.h>
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -355,6 +357,11 @@ Create2 g_realCreate2 = nullptr;
 CreateW g_windowsCreateW = nullptr;  // Windows' own CreateFileW and CreateFile2, when hooked (hookFiles)
 Create2 g_windowsCreate2 = nullptr;
 bool g_noLayer = false;  // the CreateFileW the title imports is Windows' own
+thread_local int t_titleOpen = 0;  // this thread is in an open of the title's: what reaches Windows from there is known
+struct TitleOpen {
+    TitleOpen() { t_titleOpen++; }
+    ~TitleOpen() { t_titleOpen--; }
+};
 std::once_flag g_realOnce;
 std::wstring g_volumeG;  // \\?\Volume{...}\ of a real drive G:, when there is one
 
@@ -1009,6 +1016,7 @@ void learnFolder(const wchar_t* path) {
 }
 
 HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    TitleOpen inside;
     learnFolder(path);
     if (path && (path[0] == L'G' || path[0] == L'g') && path[1] == L':') askLayer();  // the layer is ready once the title opens its files
     const wchar_t* mod = modFor(path, access);
@@ -1122,7 +1130,70 @@ HANDLE WINAPI hkWindowsCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD di
     return h;
 }
 
+// VICERPF_MODS_WINDOWS is for a launcher that loads the mods before it maps the title and opens the archives itself, straight
+// through Windows. Windows' functions aren't hooked there, so it reads the game's own archive at the rebuilt one's offsets.
+// =on hooks them as where the title is there first. =log changes no open and names each file of the game's that was opened
+// that way although a mod has one for it, and the module that opened it. Without it nothing is hooked there, as before.
+enum class WindowsOpens { asBefore, log, on };
+
+WindowsOpens windowsOpens() {
+    wchar_t env[8] = {};
+    const DWORD n = GetEnvironmentVariableW(L"VICERPF_MODS_WINDOWS", env, 8);
+    if (!n) return WindowsOpens::asBefore;
+    const std::wstring is = n < 8 ? lower(env) : L"...";
+    if (is != L"log" && is != L"on") logf(L"VICERPF_MODS_WINDOWS=%s: not log or on, so it is left out", is.c_str());
+    else if (g_titleFirst) logf(L"VICERPF_MODS_WINDOWS=%s: not needed, the title was there before the mods", is.c_str());
+    else {
+        logf(L"VICERPF_MODS_WINDOWS=%s: opens straight through Windows are %s", is.c_str(), is == L"on" ? L"sent to the rebuilt files" : L"logged and left alone");
+        return is == L"on" ? WindowsOpens::on : WindowsOpens::log;
+    }
+    return WindowsOpens::asBefore;
+}
+
+CreateW g_seenCreateW = nullptr;  // the originals under the hooks that only log
+Create2 g_seenCreate2 = nullptr;
+
+// The file name of the module CODE is in. Asked of the memory and not of the Windows loader, whose lock this thread may not take here.
+std::wstring moduleOf(void* code) {
+    wchar_t name[MAX_PATH] = {};
+    const DWORD n = GetMappedFileNameW(GetCurrentProcess(), code, name, MAX_PATH);
+    const std::wstring full(name, n < MAX_PATH ? n : 0);
+    return full.empty() ? L"code without a file" : full.substr(full.find_last_of(kSep) + 1);
+}
+
+// Logs an open straight through Windows that gave the launcher a file of the game's own, or of another folder, that a mod has
+// one for: the first open of each path, 50 at most. One of the title's own is known already (t_titleOpen).
+void seenOpen(const wchar_t* path, DWORD access, HANDLE h, void* caller) {
+    static std::mutex lock;
+    static std::set<std::wstring> said;
+    if (t_titleOpen || !path || h == INVALID_HANDLE_VALUE || !(access & (GENERIC_READ | FILE_READ_DATA)) || (access & (GENERIC_WRITE | GENERIC_ALL))) return;
+    const DWORD before = GetLastError();
+    const std::wstring like = endsLike(path);
+    const bool game = listedMod(belowGame(path)) || patchedFor(path, access);
+    bool first = false;
+    if (game || !like.empty()) {
+        std::lock_guard<std::mutex> hold(lock);
+        first = said.size() < 50 && said.insert(normParts(path)).second;
+    }
+    if (first && game) logf(L"open (Windows) %s by %s: the game's own file, and a mod has one for it", path, moduleOf(caller).c_str());
+    else if (first) logf(L"open (Windows) %s by %s: ends like %s but isn't below the game folder", path, moduleOf(caller).c_str(), like.c_str());
+    SetLastError(before);
+}
+
+HANDLE WINAPI hkSeenCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    HANDLE h = g_seenCreateW(path, access, share, sa, disp, flags, tmpl);
+    seenOpen(path, access, h, _ReturnAddress());
+    return h;
+}
+
+HANDLE WINAPI hkSeenCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
+    HANDLE h = g_seenCreate2(path, access, share, disp, params);
+    seenOpen(path, access, h, _ReturnAddress());
+    return h;
+}
+
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
+    TitleOpen inside;
     learnFolder(path);
     const wchar_t* mod = modFor(path, access);
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
@@ -2291,11 +2362,17 @@ void hookFiles() {
         const bool read = hook(reinterpret_cast<void*>(GetProcAddress(nt, "NtReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"NtReadFile");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
         hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReOpenFile")), reinterpret_cast<void*>(&hkReOpen), &g_reopen, L"ReOpenFile");
+        const WindowsOpens opens = windowsOpens();
+        const bool sends = g_titleFirst || opens == WindowsOpens::on;
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
         g_askDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (g_titleFirst && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
+        if (sends && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
         void* windows2 = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFile2"));
-        if (g_titleFirst && windows2 && windows2 != slotted(g_slot2)) hook(windows2, reinterpret_cast<void*>(&hkWindowsCreate2), &g_windowsCreate2, L"Windows' CreateFile2");
+        if (sends && windows2 && windows2 != slotted(g_slot2)) hook(windows2, reinterpret_cast<void*>(&hkWindowsCreate2), &g_windowsCreate2, L"Windows' CreateFile2");
+        if (opens == WindowsOpens::log) {
+            if (windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkSeenCreateW), &g_seenCreateW, L"Windows' CreateFileW (log only)");
+            if (windows2 && windows2 != slotted(g_slot2)) hook(windows2, reinterpret_cast<void*>(&hkSeenCreate2), &g_seenCreate2, L"Windows' CreateFile2 (log only)");
+        }
         const bool beside = g_noLayer && g_exeFolderOnly && holdsGame(g_exeFolder);  // the .exe's own folder is the game's then
         g_opensDirect.store(g_noLayer && g_exeFolderOnly && !beside);
         if (beside) g_exeFolderOnly = false;

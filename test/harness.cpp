@@ -544,6 +544,64 @@ static void putPatch(const std::wstring& path, const std::string& text, uint64_t
     CloseHandle(h);
 }
 
+// harness.exe --windows <folder with vicerpf_mods.dll and larp-image-vodka.dll> <folder>\game\title.exe -|log|on: a launcher that
+// loads the mods first and opens the archives itself, straight through Windows (by CreateFileW and by CreateFile2).
+// - is no VICERPF_MODS_WINDOWS: it gets the game's own files, as before, and the log says nothing. =log: the same files, and
+// one line for each path with the module that opened it, also for a patched one and for one in another folder, and none for the
+// title's own opens, one for writing too or one of a mod's file. =on: the rebuilt and the patched one, and another folder's own.
+static int checkWindows(const std::wstring& dir, const wchar_t* exe, const wchar_t* mode) {
+    const std::wstring g = L"G:" + sep, at = dir + sep + L"game" + sep, log = dir + sep + L"vicerpf_mods.log", second = dir + sep + L"second" + sep + L"common.rpf";
+    const bool logs = wcscmp(mode, L"log") == 0, on = wcscmp(mode, L"on") == 0;
+    const std::wstring patch = dir + sep + L"loose" + sep + L"amod" + sep + L"patch" + sep + L"ranges.rpf" + sep + L"a.bin", ours = dir + sep + L"rpf" + sep + L"common.rpf";
+    put(ours, "MOD");
+    put(at + L"common.rpf", "ORIG");
+    put(at + L"appdata0.rpf", "APP");
+    put(at + L"other.rpf", "OTHER");
+    put(at + L"ranges.rpf", "0123456789");
+    put(second, "SECOND");
+    putPatch(patch, "0123456789", 4, "xyz");
+    const std::wstring image = dir + sep + L"larp-image-vodka.dll";
+    if (!CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to %S\n", exe); return 1; }
+    SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
+    SetEnvironmentVariableW(L"VICERPF_MODS_WINDOWS", mode[0] == L'-' ? nullptr : mode);
+    DeleteFileW(log.c_str());
+    HMODULE game = LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str()) ? LoadLibraryW(image.c_str()) : nullptr;
+    if (!game) { printf("FAIL: the loader or the stand-in did not load (error %lu)\n", GetLastError()); return 1; }
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    auto windows = reinterpret_cast<decltype(&CreateFileW)>(GetProcAddress(kb, "CreateFileW"));
+    auto windows2 = reinterpret_cast<decltype(&CreateFile2)>(GetProcAddress(kb, "CreateFile2"));
+    auto open = reinterpret_cast<HANDLE (*)(const wchar_t*)>(GetProcAddress(game, "openIt"));
+    auto direct = [&](const std::wstring& path, DWORD access = GENERIC_READ) { return first(windows(path.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)) + " "; };
+    auto direct2 = [&](const std::wstring& path) { return first(windows2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr)) + " "; };
+    std::string got;
+    for (const wchar_t* f : {L"common.rpf", L"other.rpf", L"ranges.rpf"}) got += first(open((g + f).c_str())) + " ";  // the title's own
+    const int quiet = logLines(log, "open (Windows) ");
+    got += direct(ours);
+    got += direct(at + L"common.rpf", GENERIC_READ | GENERIC_WRITE);
+    got += direct(at + L"other.rpf");
+    const int still = logLines(log, "open (Windows) ");
+    got += direct(at + L"common.rpf");
+    got += direct2(at + L"common.rpf");
+    got += direct2(at + L"ranges.rpf");
+    got += direct(at + L"ranges.rpf");
+    got += direct(second);
+    SetLastError(0);
+    const bool missing = windows((at + L"missing.rpf").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND;
+    DeleteFileW(patch.c_str());
+    const std::string want = std::string("MOD OTHER 0123xyz789 MOD ORIG OTHER ") + (on ? "MOD MOD 0123xyz789 0123xyz789 " : "ORIG ORIG 0123456789 0123456789 ") + "SECOND ";
+    const int hooked = logLines(log, "Windows' CreateFile"), own = logLines(log, "by harness.exe: the game's own file, and a mod has one for it"),
+              apart = logLines(log, "by harness.exe: ends like "), sent = logLines(log, "open (Windows) "), set = logLines(log, "VICERPF_MODS_WINDOWS=");
+    const bool lines = hooked == (logs || on ? 2 : 0) && set == (logs || on ? 1 : 0) && own == (logs ? 2 : 0) && apart == (logs ? 1 : 0) &&
+                       (on ? sent - still == 3 : quiet == 0 && still == 0 && sent == own + apart);
+    const bool ok = got == want && missing && lines;
+    printf("%s: the mods first and a launcher that opens archives straight through Windows, VICERPF_MODS_WINDOWS %S: read %s(wanted %s), a missing one %s, "
+           "hooks %d, the setting logged %d, the game's own named %d, another folder's %d, lines for such opens %d, %d and %d\n",
+           ok ? "PASS" : "FAIL", mode, got.c_str(), want.c_str(), missing ? "right" : "WRONG", hooked, set, own, apart, quiet, still, sent);
+    std::string all;
+    if (!ok && logText(log, all)) printf("its log:\n%s\n", all.c_str());
+    return ok ? 0 : 1;
+}
+
 // harness.exe --mapped <folder with vicerpf_mods.dll and mapped-first-test.dll> <folder>\game\title.exe: a layer that maps
 // the title and binds its imports before it loads the mods. The image's name says nothing, and its entry point and import
 // directory are cleared in memory, so the loader has to know it by its .pdb's name and read the import slots from the .exe
@@ -1356,6 +1414,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);
     if (argc == 3 && wcscmp(argv[1], L"--off") == 0) return checkOff(argv[2]);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
+    if (argc == 5 && wcscmp(argv[1], L"--windows") == 0) return checkWindows(argv[2], argv[3], argv[4]);
     if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3], false);
     if (argc == 4 && wcscmp(argv[1], L"--mapped-onlyg") == 0) return checkMapped(argv[2], argv[3], true);
     if (argc == 3 && wcscmp(argv[1], L"--own") == 0) return checkOwn(argv[2]);

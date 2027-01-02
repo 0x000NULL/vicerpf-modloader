@@ -383,6 +383,15 @@ An open that comes through the Windows hook is named `open (Windows)` in the log
 folder's, the log says `left alone`, for the first 20. `harness.exe --mapped` checks both. Under Coroq 1.5.1 the rebuilt
 archive was opened through the title's `CreateFileW` only, so this hook redirected nothing there.
 
+A launcher can also load the mods first and still open the archives itself, straight through Windows. Windows' functions
+aren't hooked there, so it reads the original archive at the rebuilt one's offsets. Set `VICERPF_MODS_WINDOWS=log` before
+you start the launcher to see if yours does. It changes no open. The log then has one line for each archive of the game's
+that was opened that way although a mod has one for it, with the module that opened it (`open (Windows) ... by ...: the
+game's own file, and a mod has one for it`). With `VICERPF_MODS_WINDOWS=on` those opens get the rebuilt files, as they do
+where the title is there first. Without the setting nothing is hooked there. Three limits: only opens after the title's
+start-up are seen, only the first 50 paths are logged, and a launcher that calls `NtCreateFile` itself isn't seen.
+`harness.exe --windows` checks all three with a stand-in. It hasn't been tried in the game yet.
+
 With no layer to ask, a redirected open is `open` with `->` below it, and any other is `open` alone. Where the import is
 kernelbase's there is only the title's own hook, so the log has neither of those two lines. Two limits there: what the game opens by a full path before the
 first `appdata0.rpf` or `common.rpf` is its own file, and the `patch` files aren't used (`the game folder isn't known`).
@@ -600,6 +609,10 @@ DLL named `victory-image-test.dll`. What it checks:
   the rebuilt one's path. The rebuilt copy has to be read, and the log has to say that another file came back
 - with `--mapped-onlyg`, `--mapped` runs with the layer that takes `G:\` paths and no others. The loose file has to
   be read there too
+- with `--windows`, the mods are loaded first and a launcher opens the archives straight through Windows, by `CreateFileW`
+  and by `CreateFile2`. Without `VICERPF_MODS_WINDOWS` it has to get the game's own files, and nothing is hooked. With `log` it has to
+  get the same ones, with one line for each path and none for the title's own opens. With `on` it has to read the rebuilt
+  and the patched file, and another folder's `common.rpf` has to stay itself
 - with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
   line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes
   here

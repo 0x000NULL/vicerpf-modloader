@@ -55,5 +55,7 @@ jobs:
           # the title mapped and bound before the loader is loaded, with other threads running
           & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
           & "$d\harness.exe" --mapped-onlyg $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
+          # the mods first, and a launcher that opens the archives itself: as before, logged, sent to the rebuilt files
+          foreach ($w in '-', 'log', 'on') { & "$d\harness.exe" --windows $d "$d\game\title.exe" $w; if ($LASTEXITCODE) { exit 1 } }
           # the title as the process's own executable
           & "$d\harness.exe" --own $d; if ($LASTEXITCODE) { exit 1 }
