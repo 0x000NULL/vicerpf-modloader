@@ -349,7 +349,9 @@ Create2 g_create2 = nullptr;
 // DirectStorage expects. This follows VicePeds' patch to the loader (MIT, see THIRD_PARTY_NOTICES.md).
 CreateW g_realCreateW = nullptr;
 Create2 g_realCreate2 = nullptr;
-CreateW g_windowsCreateW = nullptr;  // Windows' own CreateFileW, when hooked (hookFiles)
+CreateW g_windowsCreateW = nullptr;  // Windows' own CreateFileW and CreateFile2, when hooked (hookFiles)
+Create2 g_windowsCreate2 = nullptr;
+bool g_noLayer = false;  // the CreateFileW the title imports is Windows' own
 std::once_flag g_realOnce;
 std::wstring g_volumeG;  // \\?\Volume{...}\ of a real drive G:, when there is one
 
@@ -358,7 +360,7 @@ void findReal() {
     // where Windows' own CreateFileW is hooked (hookFiles), the hook's original. If the hook comes later, the export does
     // too: it goes through our hook then, which leaves the path of a rebuilt file alone
     g_realCreateW = g_windowsCreateW ? g_windowsCreateW : reinterpret_cast<CreateW>(GetProcAddress(kb, "CreateFileW"));
-    g_realCreate2 = reinterpret_cast<Create2>(GetProcAddress(kb, "CreateFile2"));
+    g_realCreate2 = g_windowsCreate2 ? g_windowsCreate2 : reinterpret_cast<Create2>(GetProcAddress(kb, "CreateFile2"));
     wchar_t vol[MAX_PATH];
     if (GetVolumeNameForVolumeMountPointW(L"G:\\", vol, MAX_PATH)) g_volumeG = vol;
 }
@@ -826,14 +828,14 @@ bool fallBack(HANDLE h, const wchar_t* mod, const wchar_t* path) {
     return true;
 }
 
-// Whether H, which the layer opened, is another file than the rebuilt one at MOD. Windows is asked about both, and when it can't
-// say, H counts as the rebuilt file.
+// Whether H, which the layer opened, is another file than the rebuilt one at MOD: one that turns every path into one in its game
+// folder gives the game's own. Windows is asked about both, and when it can't say, H counts as the rebuilt file.
 bool isAnother(HANDLE h, const wchar_t* mod) {
     const DWORD before = GetLastError();
     std::call_once(g_realOnce, findReal);
     BY_HANDLE_FILE_INFORMATION theirs{}, ours{};
     bool another = false;
-    if (g_realCreateW && GetFileInformationByHandle(h, &theirs)) {
+    if (!g_noLayer && g_realCreateW && GetFileInformationByHandle(h, &theirs)) {
         HANDLE m = g_realCreateW(mod, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (m != INVALID_HANDLE_VALUE) {
             another = GetFileInformationByHandle(m, &ours) && (ours.dwVolumeSerialNumber != theirs.dwVolumeSerialNumber ||
@@ -850,12 +852,15 @@ bool isAnother(HANDLE h, const wchar_t* mod) {
 // into one in its game folder and opens that through Windows, and where that is hooked (hkWindowsCreateW) it gets the
 // rebuilt file, with a handle the layer knows. A layer may also look at that one and give another, so its handle is
 // checked (isAnother). Then Windows' own function, as for a mods folder on drive G:. The game's
-// own file is the last one. LAYER opens the game's path through the layer, WINDOWS the rebuilt file through Windows.
+// own file is the last one. LAYER opens the game's path through the layer, WINDOWS the rebuilt file through Windows. WRONG:
+// the layer did open something for the rebuilt file's path, but another file (isAnother).
 thread_local const wchar_t* t_sentOn = nullptr;  // the rebuilt file hkWindowsCreateW opened last on this thread
 
 template <class Layer, class Windows>
-HANDLE openAnotherWay(const wchar_t* mod, const wchar_t* path, Layer layer, Windows windows) {
-    const DWORD error = GetLastError();
+HANDLE openAnotherWay(const wchar_t* mod, const wchar_t* path, bool wrong, Layer layer, Windows windows) {
+    const DWORD error = wrong ? ERROR_FILE_NOT_FOUND : GetLastError();
+    wchar_t why[64] = L"the layer opens another file by that path";
+    if (!wrong) swprintf(why, 64, L"the layer doesn't open it by that path (error %lu)", error);
     HANDLE stock = INVALID_HANDLE_VALUE;
     DWORD stockError = error;
     bool asked = false;
@@ -870,7 +875,7 @@ HANDLE openAnotherWay(const wchar_t* mod, const wchar_t* path, Layer layer, Wind
         if (g_windowsCreateW) {
             ask();
             if (stock != INVALID_HANDLE_VALUE && t_sentOn == mod && !isAnother(stock, mod)) {
-                logf(L"  the layer doesn't open it by that path (error %lu), so it was asked for %s and opened the rebuilt file", error, path);
+                logf(L"  %s, so it was asked for %s and opened the rebuilt file", why, path);
                 SetLastError(stockError);
                 return stock;
             }
@@ -879,7 +884,7 @@ HANDLE openAnotherWay(const wchar_t* mod, const wchar_t* path, Layer layer, Wind
         HANDLE h = windows();
         const DWORD opened = GetLastError();
         if (h != INVALID_HANDLE_VALUE) {
-            logf(L"  the layer doesn't open it by that path (error %lu), so it is opened through Windows' own function", error);
+            logf(L"  %s, so it is opened through Windows' own function", why);
             if (stock != INVALID_HANDLE_VALUE) CloseHandle(stock);
             remember(h, mod);
             SetLastError(opened);
@@ -905,6 +910,29 @@ HANDLE g_askDone = nullptr;
 bool g_exeFolderOnly = false;  // g_gameDir is only where this process's own executable is
 std::wstring g_exeFolder;      // that folder with its drive (g_gameDir is its key)
 
+// A loose file under the game's mounts, or a streamed one, is opened by its own path in the mods folder (looseDevice). A layer
+// that takes the game's paths only refuses that, and VODKA looks for one on a real drive G: in the game folder. There is no
+// other path to ask it for, so Windows' own function opens it. Whether PATH, which the layer didn't open, is such a file:
+bool isLoose(const wchar_t* path) {
+    static const std::wstring root = normParts(g_looseRoot.c_str()) + kSep;
+    return path && !g_noLayer && g_index.load() && normParts(path).compare(0, root.size(), root) == 0;
+}
+
+// WINDOWS opens it through Windows. The layer's error stays when that fails too.
+template <class Windows>
+HANDLE openLoose(const wchar_t* path, DWORD access, Windows windows) {
+    static std::atomic<int> said{0};
+    const DWORD error = GetLastError();
+    if ((access & (GENERIC_WRITE | GENERIC_ALL)) || !isLoose(path)) return SetLastError(error), INVALID_HANDLE_VALUE;
+    std::call_once(g_realOnce, findReal);
+    HANDLE h = windows();
+    if (h == INVALID_HANDLE_VALUE) return SetLastError(error), h;
+    const DWORD opened = GetLastError();
+    if (said.fetch_add(1) < 400) logf(L"open %s\n  the layer doesn't open it by that path (error %lu), so it is opened through Windows' own function", path, error);
+    SetLastError(opened);
+    return h;
+}
+
 std::wstring layerFolderOf(const std::wstring& file) {
     std::wstring at;
     t_asked = &at;
@@ -918,7 +946,7 @@ std::wstring layerFolderOf(const std::wstring& file) {
 
 void askLayer() {
     int idle = 0;
-    if (g_layerDir.load() || !g_createW || !g_windowsCreateW || !g_askState.compare_exchange_strong(idle, 1)) return;
+    if (g_layerDir.load() || g_noLayer || !g_createW || !g_windowsCreateW || !g_askState.compare_exchange_strong(idle, 1)) return;
     if (g_askDone) ResetEvent(g_askDone);
     const std::wstring a = layerFolderOf(L"\\common.rpf"), b = layerFolderOf(L"\\appdata0.rpf");
     const bool known = !a.empty() && a == b, last = g_askTries.fetch_add(1) >= 2;
@@ -941,7 +969,7 @@ DWORD WINAPI askThread(void*) {
 // For an open that comes straight through Windows before the folder is known. The layer may be holding a lock of its own
 // around it, so another thread asks and this one waits two seconds at most.
 void waitForLayer() {
-    if (g_layerDir.load() || g_askState.load() == 2 || g_askSlow.load() >= 3 || !g_askDone) return;
+    if (g_layerDir.load() || g_noLayer || g_askState.load() == 2 || g_askSlow.load() >= 3 || !g_askDone) return;
     HANDLE t = CreateThread(nullptr, 0, askThread, nullptr, 0, nullptr);
     if (!t) return;
     HANDLE both[] = {t, g_askDone};
@@ -986,12 +1014,19 @@ HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTR
     const wchar_t* onG = onDriveG(mod);
     HANDLE h = onG && g_realCreateW ? g_realCreateW(onG, access, modShare, sa, disp, flags, tmpl)
                                     : g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
-    if (mod && h == INVALID_HANDLE_VALUE)
-        return openAnotherWay(mod, path, [&] { return g_createW(path, access, share, sa, disp, flags, tmpl); },
+    const bool wrong = mod && !onG && h != INVALID_HANDLE_VALUE && isAnother(h, mod);
+    if (wrong) CloseHandle(h);
+    if (mod && (wrong || h == INVALID_HANDLE_VALUE))
+        return openAnotherWay(mod, path, wrong, [&] { return g_createW(path, access, share, sa, disp, flags, tmpl); },
                               [&] {  // onDriveG again: the layer may have come through here since, and the text onG points to is then gone
                                   const wchar_t* at = onDriveG(mod);
                                   return g_realCreateW ? g_realCreateW(at ? at : mod, access, modShare, sa, disp, flags, tmpl) : INVALID_HANDLE_VALUE;
                               });
+    if (!mod && h == INVALID_HANDLE_VALUE)
+        h = openLoose(path, access, [&] {
+            const wchar_t* at = onDriveG(path);
+            return g_realCreateW ? g_realCreateW(at ? at : path, access, share, sa, disp, flags, tmpl) : INVALID_HANDLE_VALUE;
+        });
     remember(h, mod);
     if (!mod) rememberPatched(h, patchedFor(path, access));
     return h;
@@ -1045,6 +1080,7 @@ HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURI
         if (path && h != INVALID_HANDLE_VALUE) *asked = path;
         return h;
     }
+    learnFolder(path);
     const wchar_t* mod = path && !(access & (GENERIC_WRITE | GENERIC_ALL)) ? windowsMod(path) : nullptr;
     if (!mod) {
         PatchedFile* patched = patchedFor(path, access);
@@ -1060,18 +1096,48 @@ HANDLE WINAPI hkWindowsCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURI
     return h;
 }
 
+// The same for Windows' CreateFile2, which doesn't go through CreateFileW: a layer's DirectStorage may open with that one.
+HANDLE WINAPI hkWindowsCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
+    if (std::wstring* asked = t_asked) {
+        HANDLE h = g_windowsCreate2(path, access, share, disp, params);
+        if (path && h != INVALID_HANDLE_VALUE) *asked = path;
+        return h;
+    }
+    learnFolder(path);
+    const wchar_t* mod = path && !(access & (GENERIC_WRITE | GENERIC_ALL)) ? windowsMod(path) : nullptr;
+    if (!mod) {
+        PatchedFile* patched = patchedFor(path, access);
+        HANDLE stock = g_windowsCreate2(path, access, share, disp, params);
+        rememberPatched(stock, patched);
+        return stock;
+    }
+    logf(L"open (Windows) %s\n  -> %s", path, mod);
+    HANDLE h = g_windowsCreate2(mod, access, share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disp, params);
+    if (fallBack(h, mod, path)) return g_windowsCreate2(path, access, share, disp, params);
+    t_sentOn = mod;
+    remember(h, mod);
+    return h;
+}
+
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
     learnFolder(path);
     const wchar_t* mod = modFor(path, access);
     DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
     const wchar_t* onG = onDriveG(mod);
     HANDLE h = onG && g_realCreate2 ? g_realCreate2(onG, access, modShare, disp, params) : g_create2(mod ? mod : path, access, modShare, disp, params);
-    if (mod && h == INVALID_HANDLE_VALUE)
-        return openAnotherWay(mod, path, [&] { return g_create2(path, access, share, disp, params); },
+    const bool wrong = mod && !onG && h != INVALID_HANDLE_VALUE && isAnother(h, mod);
+    if (wrong) CloseHandle(h);
+    if (mod && (wrong || h == INVALID_HANDLE_VALUE))
+        return openAnotherWay(mod, path, wrong, [&] { return g_create2(path, access, share, disp, params); },
                               [&] {  // as in hkCreateW
                                   const wchar_t* at = onDriveG(mod);
                                   return g_realCreate2 ? g_realCreate2(at ? at : mod, access, modShare, disp, params) : INVALID_HANDLE_VALUE;
                               });
+    if (!mod && h == INVALID_HANDLE_VALUE)
+        h = openLoose(path, access, [&] {
+            const wchar_t* at = onDriveG(path);
+            return g_realCreate2 ? g_realCreate2(at ? at : path, access, share, disp, params) : INVALID_HANDLE_VALUE;
+        });
     remember(h, mod);
     if (!mod) rememberPatched(h, patchedFor(path, access));
     return h;
@@ -1110,7 +1176,16 @@ DWORD WINAPI hkAttributesW(LPCWSTR path) {
     const wchar_t* mod = attributesPath(path);
     DWORD attributes = mod && g_realAttributesW ? g_realAttributesW(mod) : INVALID_FILE_ATTRIBUTES;
     SetLastError(before);
-    return attributes != INVALID_FILE_ATTRIBUTES ? attributes : g_attributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES) return attributes;
+    attributes = g_attributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES || !g_realAttributesW) return attributes;
+    const DWORD error = GetLastError();  // the layer's answer stays, unless it is a loose file that is there (openLoose)
+    if (isLoose(path)) {
+        const wchar_t* onG = onDriveG(path);
+        attributes = g_realAttributesW(onG ? onG : path);
+    }
+    SetLastError(attributes != INVALID_FILE_ATTRIBUTES ? before : error);
+    return attributes;
 }
 
 BOOL WINAPI hkAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
@@ -1118,7 +1193,16 @@ BOOL WINAPI hkAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID i
     const wchar_t* mod = attributesPath(path);
     BOOL found = mod && g_realAttributesExW ? g_realAttributesExW(mod, level, info) : FALSE;
     SetLastError(before);
-    return found ? found : g_attributesExW(path, level, info);
+    if (found) return found;
+    found = g_attributesExW(path, level, info);
+    if (found || !g_realAttributesExW) return found;
+    const DWORD error = GetLastError();  // as in hkAttributesW
+    if (isLoose(path)) {
+        const wchar_t* onG = onDriveG(path);
+        found = g_realAttributesExW(onG ? onG : path, level, info);
+    }
+    SetLastError(found ? before : error);
+    return found;
 }
 
 const uint8_t* rvaPtr(const uint8_t* hdr, size_t fileSize, DWORD rva, bool asFile) {
@@ -2092,6 +2176,10 @@ void* slotted(DWORD rva) {
 
 void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
+    for (const wchar_t* dll : {L"kernelbase.dll", L"kernel32.dll"}) {
+        void* own = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(dll), "CreateFileW"));
+        if (own && own == slotted(g_slotW)) g_noLayer = true;
+    }
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
     // the attributes of a rebuilt file, and every read of one, by ReadFile (VIctory, DirectStorage included) or
@@ -2119,7 +2207,11 @@ void hookFiles() {
         void* windows = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFileW"));
         g_askDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_titleFirst && windows && windows != slotted(g_slotW)) hook(windows, reinterpret_cast<void*>(&hkWindowsCreateW), &g_windowsCreateW, L"Windows' CreateFileW");
-        g_opensDirect.store(g_exeFolderOnly && windows && windows == slotted(g_slotW) && !holdsGame(g_exeFolder));
+        void* windows2 = reinterpret_cast<void*>(GetProcAddress(kb, "CreateFile2"));
+        if (g_titleFirst && windows2 && windows2 != slotted(g_slot2)) hook(windows2, reinterpret_cast<void*>(&hkWindowsCreate2), &g_windowsCreate2, L"Windows' CreateFile2");
+        const bool beside = g_noLayer && g_exeFolderOnly && holdsGame(g_exeFolder);  // the .exe's own folder is the game's then
+        g_opensDirect.store(g_noLayer && g_exeFolderOnly && !beside);
+        if (beside) g_exeFolderOnly = false;
         g_patching.store(patching && read);
         if (!g_patched.empty() && !g_patching.load()) logf(L"patches turned off: a Windows function they need was not found or hooked");
     }

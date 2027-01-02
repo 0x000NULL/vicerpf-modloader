@@ -105,15 +105,21 @@ static void CALLBACK otherLoader(ULONG reason, const LoadedImage* image, void*) 
     g_otherNext = reinterpret_cast<RegisterFile>(mem);
 }
 
-// How many lines of the loader's log hold `text`.
-static int logLines(const std::wstring& log, const char* text) {
+// The loader's log; false when there is none.
+static bool logText(const std::wstring& log, std::string& all) {
     HANDLE h = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    std::string all;
+    if (h == INVALID_HANDLE_VALUE) return false;
     char buf[4096];
     DWORD n = 0;
     while (ReadFile(h, buf, sizeof buf, &n, nullptr) && n) all.append(buf, n);
     CloseHandle(h);
+    return true;
+}
+
+// How many lines of the loader's log hold `text`.
+static int logLines(const std::wstring& log, const char* text) {
+    std::string all;
+    if (!logText(log, all)) return -1;
     int count = 0;
     for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) count++;
     return count;
@@ -246,7 +252,7 @@ static bool entryKept(HMODULE mod, const std::wstring& path) {
 // under VODKA, whose CreateFileW (the title's import, fakevodka.dll here) turns every G:\ path into one below the game
 // folder. The folder is made drive G: for this test, the loader loaded from G:\, and the title opens G:\common.rpf:
 // the rebuilt G:\rpf\common.rpf has to be read, not the game's. The attributes have to be the same files', and those of
-// G:\added\new.rpf the ones of the file only the mods folder has. Skipped where drive G: is in use already.
+// G:\added\new.rpf the ones of the file only the mods folder has. A loose file there has to be read too. Skipped where drive G: is in use already.
 static int checkVodka(const std::wstring& dir) {
     const std::wstring g = L"G:";
     if (GetDriveTypeW((g + sep).c_str()) != DRIVE_NO_ROOT_DIR) { printf("SKIP: drive %S is in use here\n", g.c_str()); return 0; }
@@ -254,9 +260,12 @@ static int checkVodka(const std::wstring& dir) {
     put(dir + sep + L"rpf" + sep + L"added" + sep + L"new.rpf", "ADDED");
     put(dir + sep + L"game" + sep + L"common.rpf", "ORIG");
     put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
+    const std::wstring loose = sep + L"loose" + sep + L"aaa" + sep + L"common" + sep + L"data" + sep + L"version.txt";
+    put(dir + loose, "LOOSE-G");
     if (!DefineDosDeviceW(0, g.c_str(), dir.c_str())) { printf("FAIL: could not make drive %S (error %lu)\n", g.c_str(), GetLastError()); return 1; }
     SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
     std::string a = "not opened", b = "not opened", n = "not opened", wrong = " not asked";
+    char lv[16] = "";
     if (LoadLibraryW((g + sep + L"vicerpf_mods.dll").c_str())) {
         if (HMODULE game = LoadLibraryW((dir + sep + L"larp-image-vodka.dll").c_str())) {
             using Open = HANDLE (*)(const wchar_t*);
@@ -269,20 +278,25 @@ static int checkVodka(const std::wstring& dir) {
             for (const std::wstring& f : {std::wstring(L"common.rpf"), L"added" + sep + L"new.rpf"}) sameAttributes(ask, g + sep + f, dir + sep + L"rpf" + sep + f, true, wrong);
             sameAttributes(ask, g + sep + L"other.rpf", dir + sep + L"game" + sep + L"other.rpf", true, wrong);
             sameAttributes(ask, g + sep + L"missing.rpf", dir + sep + L"game" + sep + L"missing.rpf", false, wrong);
+            sameAttributes(ask, g + loose, dir + loose, true, wrong);
+            reinterpret_cast<void (*)(const char*, bool, char*)>(GetProcAddress(game, "readVirtual"))("common:/data/version.txt", true, lv);
         }
     }
     DefineDosDeviceW(DDD_REMOVE_DEFINITION, g.c_str(), nullptr);
-    bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty();
-    printf("%s: with the mods folder on drive %S under VODKA, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s\n",
-           ok ? "PASS" : "FAIL", g.c_str(), a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str());
+    DeleteFileW((dir + loose).c_str());
+    bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty() && strcmp(lv, "LOOSE-G") == 0;
+    printf("%s: with the mods folder on drive %S under VODKA, common.rpf read %s, other.rpf read %s, an added one read %s, a loose file read %s, attributes %s%s\n",
+           ok ? "PASS" : "FAIL", g.c_str(), a.c_str(), b.c_str(), n.c_str(), lv, wrong.empty() ? "right" : "WRONG", wrong.c_str());
     return ok ? 0 : 1;
 }
 
 // harness.exe --onlyg <folder with vicerpf_mods.dll and larp-image-vodka.dll>: a layer whose CreateFileW takes the game's
 // paths only (fakevodka.dll with HARNESS_VODKA_ONLY_G), the mods folder on any drive, and the mods loaded before the title.
+// With --byname the layer turns any path into one in its game folder (HARNESS_VODKA_BY_NAME), so it opens the game's own file
+// for a rebuilt one's path.
 // A rebuilt file and one only the mods folder has are there, so they have to be read, and the log must not say that the
 // game's own was opened. It has to for a rebuilt file that is gone by then.
-static int checkOnlyG(const std::wstring& dir) {
+static int checkOnlyG(const std::wstring& dir, bool byName) {
     const std::wstring g = L"G:" + sep, added = L"added" + sep + L"new.rpf", log = dir + sep + L"vicerpf_mods.log";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
     put(dir + sep + L"rpf" + sep + L"gone.rpf", "MODGONE");
@@ -291,7 +305,7 @@ static int checkOnlyG(const std::wstring& dir) {
     put(dir + sep + L"game" + sep + L"gone.rpf", "ORIGGONE");
     put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
     SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
-    SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", L"1");
+    SetEnvironmentVariableW(byName ? L"HARNESS_VODKA_BY_NAME" : L"HARNESS_VODKA_ONLY_G", L"1");
     DeleteFileW(log.c_str());
     HMODULE game = LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str()) ? LoadLibraryW((dir + sep + L"larp-image-vodka.dll").c_str()) : nullptr;
     if (!game) { printf("FAIL: the loader or the stand-in did not load (error %lu)\n", GetLastError()); return 1; }
@@ -300,7 +314,7 @@ static int checkOnlyG(const std::wstring& dir) {
     std::string wrong;
     auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
     for (const std::wstring& f : {std::wstring(L"common.rpf"), added}) sameAttributes(ask, g + f, dir + sep + L"rpf" + sep + f, true, wrong);
-    const int windows = logLines(log, "so it is opened through Windows' own function"), early = logLines(log, "did not open");
+    const int windows = logLines(log, "so it is opened through Windows' own function"), another = logLines(log, "the layer opens another file by that path"), early = logLines(log, "did not open");
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
     const std::string c = first(open((g + L"gone.rpf").c_str()));
     SetLastError(0);
@@ -308,10 +322,11 @@ static int checkOnlyG(const std::wstring& dir) {
     const DWORD error = GetLastError();
     const int late = logLines(log, "did not open");
     DeleteFileW((dir + sep + L"game" + sep + L"gone.rpf").c_str());
-    const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && c == "ORIGGONE" && wrong.empty() && windows == 2 && early == 0 && late == 1 && none == INVALID_HANDLE_VALUE && error == ERROR_PATH_NOT_FOUND;
-    printf("%s: with a layer that takes the game's paths only, common.rpf read %s, other.rpf read %s, an added one read %s, one that is gone read %s, attributes %s%s, "
-           "opened through Windows %d, said to be the game's own %d and then %d, a file nobody has %s (error %lu)\n",
-           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), c.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), windows, early, late, none == INVALID_HANDLE_VALUE ? "not opened" : "OPENED", error);
+    const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && c == "ORIGGONE" && wrong.empty() && windows == 2 && another == (byName ? 1 : 0) && early == 0 && late == (byName ? 0 : 1) && none == INVALID_HANDLE_VALUE &&
+                    error == static_cast<DWORD>(byName ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND);
+    printf("%s: with a layer that %s, common.rpf read %s, other.rpf read %s, an added one read %s, one that is gone read %s, attributes %s%s, "
+           "opened through Windows %d, another file given %d, said to be the game's own %d and then %d, a file nobody has %s (error %lu)\n",
+           ok ? "PASS" : "FAIL", byName ? "turns any path into one of the game's" : "takes the game's paths only", a.c_str(), b.c_str(), n.c_str(), c.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), windows, another, early, late, none == INVALID_HANDLE_VALUE ? "not opened" : "OPENED", error);
     return ok ? 0 : 1;
 }
 
@@ -457,8 +472,9 @@ static void putPatch(const std::wstring& path, const std::string& text, uint64_t
 // on the command line. Other threads run while the loader hooks. The rebuilt and the loose file have to be read, and an
 // image that is mapped later must not be hooked as well. An open straight through Windows' CreateFileW, as such a layer's
 // DirectStorage makes, has to give the rebuilt file too, also one whose folder the game doesn't have, and the new bytes of a
-// patched one, unless it can write.
-static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
+// patched one, unless it can write. With --mapped-onlyg the layer takes the game's paths only (HARNESS_VODKA_ONLY_G), so it
+// is asked for the game's path of a rebuilt file, and one the game doesn't have and the loose file are opened through Windows.
+static int checkMapped(const std::wstring& dir, const wchar_t* exe, bool onlyG) {
     const std::wstring added = L"added" + sep + L"new.rpf", g = L"G:" + sep, own = dir + sep + L"game" + sep + L"other.rpf";
     const std::wstring loose = dir + sep + L"loose" + sep + L"amod" + sep + L"common" + sep + L"data" + sep + L"version.txt";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
@@ -472,6 +488,7 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     const std::wstring image = dir + sep + L"mapped-first-test.dll";
     if (!CopyFileW(image.c_str(), exe, FALSE)) { printf("FAIL: could not copy the stand-in to %S\n", exe); return 1; }
     SetEnvironmentVariableW(L"HARNESS_VODKA_GAME", (dir + sep + L"game").c_str());
+    if (onlyG) SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", L"1");
     HMODULE game = LoadLibraryW(image.c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     auto base = reinterpret_cast<unsigned char*>(game);
@@ -504,6 +521,7 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     auto ask = reinterpret_cast<AttributesOf>(GetProcAddress(game, "attributesOf"));
     sameAttributes(ask, g + added, dir + sep + L"rpf" + sep + added, true, wrong);
     sameAttributes(ask, g + L"other.rpf", own, true, wrong);
+    sameAttributes(ask, loose, loose, true, wrong);
     char lv[16] = "", lm[16] = "";
     auto readV = reinterpret_cast<void (*)(const char*, bool, char*)>(GetProcAddress(game, "readVirtual"));
     readV("common:/data/version.txt", true, lv);
@@ -512,12 +530,13 @@ static int checkMapped(const std::wstring& dir, const wchar_t* exe) {
     DeleteFileW(patch.c_str());
     const std::wstring log = dir + sep + L"vicerpf_mods.log";
     const int images = logLines(log, "game image at "), said = logLines(log, "the game was mapped before the mods were loaded"),
-              sent = logLines(log, "open (Windows) "), reads = logLines(log, "common.rpf 0x0 +0xF");  // the title's open and the direct one
+              sent = logLines(log, "open (Windows) "), reads = logLines(log, "common.rpf 0x0 +0xF"),  // the title's open and the direct one
+              asked = logLines(log, "so it was asked for "), through = logLines(log, "so it is opened through Windows' own function");
     const bool ok = a == "MOD" && b == "OTHER" && n == "ADDED" && wrong.empty() && strcmp(lv, "LOOSE-A") == 0 && strcmp(lm, "ARCHIVE") == 0 &&
-                    da == "MOD" && db == "OTHER" && dn == "ADDED" && sent == 2 && reads == 2 && patchOk && later && goOn && images == 1 && said == 1;
-    printf("%s: with the title mapped before the loader, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s, "
-           "a loose file read %s, one no mod has %s, straight through Windows %s, %s and %s (%d sent on, %d reads logged), a patched file read %s, straight through Windows %s, for writing too %s, images hooked %d, the other threads %s\n",
-           ok ? "PASS" : "FAIL", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, da.c_str(), db.c_str(), dn.c_str(), sent, reads, pt.c_str(), pw.c_str(), pe.c_str(), images, goOn ? "went on" : "STOPPED");
+                    da == "MOD" && db == "OTHER" && dn == "ADDED" && sent == (onlyG ? 3 : 2) && asked == (onlyG ? 1 : 0) && through == (onlyG ? 2 : 0) && reads == 2 && patchOk && later && goOn && images == 1 && said == 1;
+    printf("%s: with the title mapped before the loader%s, common.rpf read %s, other.rpf read %s, an added one read %s, attributes %s%s, "
+           "a loose file read %s, one no mod has %s, straight through Windows %s, %s and %s (%d sent on, %d reads logged, %d asked for by the game's path, %d opened through Windows), a patched file read %s, straight through Windows %s, for writing too %s, images hooked %d, the other threads %s\n",
+           ok ? "PASS" : "FAIL", onlyG ? " and a layer that takes the game's paths only" : "", a.c_str(), b.c_str(), n.c_str(), wrong.empty() ? "right" : "WRONG", wrong.c_str(), lv, lm, da.c_str(), db.c_str(), dn.c_str(), sent, reads, asked, through, pt.c_str(), pw.c_str(), pe.c_str(), images, goOn ? "went on" : "STOPPED");
     return ok ? 0 : 1;
 }
 
@@ -584,6 +603,20 @@ static int checkOwn(const std::wstring& from) {
     // game folder doesn't have, and an open by CreateFile2, go through Windows' own function
     const std::vector<Open> onlyG = {{L"t" + g + L"common.rpf", "MOD"}, {L"t" + g + store, "MODUI"}, {L"t" + g + packStore, "PACKUI"}, {L"t" + g + added, "ADDED"},
                                      {L"2" + g + L"common.rpf", "MOD"}, {L"2" + g + added, "ADDED"}, {L"w" + game + sep + L"common.rpf", "MOD"}};
+    // a layer whose DirectStorage opens with Windows' CreateFile2, by full paths
+    const std::vector<Open> second2 = {{L"t" + g + L"common.rpf", "MOD"}, {L"d" + game + sep + L"common.rpf", "MOD"}, {L"d" + game + sep + store, "MODUI"}, {L"d" + game + sep + packStore, "PACKUI"}, {L"d" + second, "SECOND"}};
+    // no layer, and the game folder is a drive Windows knows (DefineDosDevice), with the first letter that is free
+    std::wstring drive;
+    for (wchar_t c = L'Z'; c > L'C' && drive.empty(); c--) {
+        if (GetDriveTypeW((std::wstring(1, c) + L":" + sep).c_str()) == DRIVE_NO_ROOT_DIR) drive = std::wstring(1, c) + L":";
+    }
+    if (drive.empty() || !DefineDosDeviceW(0, drive.c_str(), game.c_str())) { printf("FAIL: no drive letter could be made\n"); return 1; }
+    const std::vector<Open> driven = {{L"t" + drive + sep + L"appdata0.rpf", "APP"}, {L"t" + drive + sep + L"common.rpf", "MOD"}, {L"t" + drive + sep + store, "MODUI"}, {L"t" + drive + sep + packStore, "PACKUI"},
+                                      {L"t" + drive + sep + added, "ADDED"}, {L"w" + drive + sep + L"common.rpf", "MOD"}, {L"t" + game + sep + L"common.rpf", "MOD"}};
+    const std::vector<Open> driven32 = driven, direct32 = direct;
+    // kernel32's CreateFileW in the game folder, with opens straight through Windows beside the title's own
+    const std::vector<Open> beside32 = {{L"w" + second, "SECOND"}, {L"t" + game + sep + L"common.rpf", "MOD"}, {L"w" + game + sep + L"common.rpf", "MOD"},
+                                        {L"d" + game + sep + store, "MODUI"}, {L"w" + game + sep + packStore, "PACKUI"}};
     // the same, but it looks at the file it gets from Windows and then gives the game's own one
     const std::vector<Open> looks = {{L"t" + g + L"common.rpf", "MOD"}, {L"t" + g + store, "MODUI"}, {L"t" + g + packStore, "PACKUI"}};
     // how the folder is known, the opens, how many are sent on and left alone, and the line about the folder
@@ -597,20 +630,26 @@ static int checkOwn(const std::wstring& from) {
         {"in another folder than the game", true, false, false, opens, 3, 4, "the layer opens the game's files from"},
         {"in another folder, the title's own open first", true, false, false, titleOpensFirst, 3, 4, "the layer opens the game's files from"},
         {"in another folder, the layer holding its lock", true, false, false, locked, 3, 5, "the layer didn't say in two seconds"},
-        {"in another folder, the layer takes the game's paths only", true, false, false, onlyG, 3, 1, "the layer opens the game's files from"},
+        {"in another folder, the layer takes the game's paths only", true, false, false, onlyG, 4, 1, "the layer opens the game's files from"},
         {"in another folder, the layer takes the game's paths only and gives another file than it looked at", true, false, false, looks, 2, 1, "the layer opens the game's files from"},
+        {"in another folder, Windows' CreateFile2 straight", true, false, false, second2, 2, 2, "the layer opens the game's files from"},
+        {"in the game folder, no layer to ask, kernel32's CreateFileW", false, false, false, beside32, 2, 2, nullptr},
+        {"in another folder, no layer to ask, a drive for the game folder", true, false, false, driven, 0, 0, "the game opens its files from"},
+        {"in another folder, no layer to ask, kernel32's CreateFileW", true, false, false, direct32, 0, 4, "the game opens its files from"},
+        {"in another folder, no layer to ask, a drive for the game folder, kernel32's CreateFileW", true, false, false, driven32, 1, 1, "the game opens its files from"},
         {"in another folder, the layer's folder not told", true, false, true, unknown, 0, 7, "opens the game's files from can't be told"}};
     int bad = 0;
     for (auto& c : cases) {
         const bool apart = c.apart, isDarner = &c.opens == &darners, isLooks = &c.opens == &looks, isOnlyG = &c.opens == &onlyG || isLooks;
-        const bool noLayer = isDarner || &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
+        const bool k32 = &c.opens == &direct32 || &c.opens == &driven32 || &c.opens == &beside32;
+        const bool noLayer = isDarner || k32 || &c.opens == &driven || &c.opens == &direct || &c.opens == &create2 || &c.opens == &beside;
         const std::wstring& modsAt = isDarner ? darnerMods : mods;
         SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", c.split ? (root + sep + L"second").c_str() : nullptr);
         SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", isOnlyG ? L"1" : nullptr);
         SetEnvironmentVariableW(L"HARNESS_VODKA_LOOKS", isLooks ? L"1" : nullptr);
         const std::wstring exe = (isDarner ? native : apart ? root + sep + L"bin" : game) + sep + L"own.exe", log = modsAt + sep + L"vicerpf_mods.log";
         DeleteFileW(log.c_str());
-        std::wstring line = L"\"" + exe + L"\" \"" + modsAt + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(noLayer ? L"+" : L"-"));
+        std::wstring line = L"\"" + exe + L"\" \"" + modsAt + sep + L"vicerpf_mods.dll\" " + (c.named ? L"\"" + game + sep + L"title.exe\"" : std::wstring(k32 ? L"k" : noLayer ? L"+" : L"-"));
         std::string want, got;
         for (auto& o : c.opens) {
             line += L" \"" + o.open + L"\"";
@@ -638,16 +677,19 @@ static int checkOwn(const std::wstring& from) {
         got.erase(std::remove(got.begin(), got.end(), '\r'), got.end());
         std::replace(got.begin(), got.end(), '\n', ' ');
         const int said = logLines(log, "the game is this process's own executable"), all = logLines(log, "open (Windows) "), alone = logLines(log, "left alone, it is not");
-        const int sent = all - alone, folder = logLines(log, c.line);
+        const int sent = all - alone, folder = c.line ? logLines(log, c.line) : logLines(log, "opens its files from") + logLines(log, "opens the game's files from") == 0;
         // left alone in each: the pack's store (twice, as the title's own open ends there too) and the archive in the second
         // folder and in bin
         const int asked = logLines(log, "so it was asked for "), windows = logLines(log, "so it is opened through Windows' own function"), own = logLines(log, "did not open");
-        const bool ways = asked == (isOnlyG && !isLooks ? 2 : 0) && windows == (isLooks ? 2 : isOnlyG ? 3 : 0) && own == 0;
+        const bool ways = asked == (isOnlyG && !isLooks ? 3 : 0) && windows == (isOnlyG ? 2 : 0) && own == 0;
         const bool ok = code == 0 && got == want && said == 1 && sent == c.sent && alone == c.alone && folder == 1 && ways;
         printf("%s: the title as the process's own executable, %s: read %s(wanted %s), opens through Windows sent on %d, left alone %d, the line about the folder %d, asked for the game's path %d, through Windows' own function %d, said to be the game's own %d, exit %lu\n", ok ? "PASS" : "FAIL",
                c.what, got.c_str(), want.c_str(), sent, alone, folder, asked, windows, own, code);
+        std::string lines;
+        if (!ok && logText(log, lines)) printf("its log:\n%s\n", lines.c_str());
         bad += !ok;
     }
+    DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, drive.c_str(), game.c_str());
     SetEnvironmentVariableW(L"HARNESS_VODKA_SPLIT", nullptr);
     SetEnvironmentVariableW(L"HARNESS_VODKA_ONLY_G", nullptr);
     SetEnvironmentVariableW(L"HARNESS_VODKA_LOOKS", nullptr);
@@ -1227,12 +1269,14 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && wcscmp(argv[1], L"--title") == 0) return checkTitle(argv[2], argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--badexe") == 0) return checkBadExe(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--vodka") == 0) return checkVodka(argv[2]);
-    if (argc == 3 && wcscmp(argv[1], L"--onlyg") == 0) return checkOnlyG(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"--onlyg") == 0) return checkOnlyG(argv[2], false);
+    if (argc == 3 && wcscmp(argv[1], L"--byname") == 0) return checkOnlyG(argv[2], true);
     if (argc == 3 && wcscmp(argv[1], L"--types") == 0) return checkTypes(argv[2], false, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-off") == 0) return checkTypes(argv[2], true, false);
     if (argc == 3 && wcscmp(argv[1], L"--types-late") == 0) return checkTypes(argv[2], false, true);
     if (argc == 3 && wcscmp(argv[1], L"--twice") == 0) return checkTwice(argv[2]);
-    if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3]);
+    if (argc == 4 && wcscmp(argv[1], L"--mapped") == 0) return checkMapped(argv[2], argv[3], false);
+    if (argc == 4 && wcscmp(argv[1], L"--mapped-onlyg") == 0) return checkMapped(argv[2], argv[3], true);
     if (argc == 3 && wcscmp(argv[1], L"--own") == 0) return checkOwn(argv[2]);
     std::wstring dir = argv[1];
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";

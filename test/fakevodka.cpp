@@ -32,6 +32,19 @@ static bool refused(LPCWSTR path) {
     return true;
 }
 
+// HARNESS_VODKA_BY_NAME: a layer with a drive of its own, which turns any path into one in the game folder: what it opens for
+// <mods>\rpf\common.rpf is the game's common.rpf. A file the game folder doesn't have isn't found.
+static std::wstring mapped(LPCWSTR path) {
+    const DWORD before = GetLastError();
+    std::wstring p = belowGame(path);
+    if (GetEnvironmentVariableW(L"HARNESS_VODKA_BY_NAME", nullptr, 0)) {
+        const size_t at = p.find(L"\\rpf\\");
+        if (at != std::wstring::npos) p = belowGame((L"G:" + p.substr(at + 4)).c_str());
+    }
+    SetLastError(before);
+    return p;
+}
+
 static SRWLOCK g_lock = SRWLOCK_INIT;
 
 static FARPROC real(const char* name) { return GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), name); }
@@ -40,7 +53,7 @@ extern "C" HANDLE WINAPI fakeCreateFileW(LPCWSTR path, DWORD access, DWORD share
     if (refused(path)) return INVALID_HANDLE_VALUE;
     static const auto create = reinterpret_cast<CreateW>(real("CreateFileW"));
     AcquireSRWLockExclusive(&g_lock);
-    HANDLE h = create(belowGame(path).c_str(), access, share, sa, disp, flags, tmpl);
+    HANDLE h = create(mapped(path).c_str(), access, share, sa, disp, flags, tmpl);
     // HARNESS_VODKA_LOOKS: a layer that looks at the file first and then opens it another way, here for writing too, which
     // the loader leaves alone: the handle it gives is the game's own file
     if (h != INVALID_HANDLE_VALUE && GetEnvironmentVariableW(L"HARNESS_VODKA_LOOKS", nullptr, 0)) {
@@ -55,7 +68,7 @@ extern "C" HANDLE WINAPI fakeCreateFileW(LPCWSTR path, DWORD access, DWORD share
 
 extern "C" HANDLE WINAPI fakeCreateFile2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, LPCREATEFILE2_EXTENDED_PARAMETERS params) {
     if (refused(path)) return INVALID_HANDLE_VALUE;
-    return reinterpret_cast<decltype(&CreateFile2)>(real("CreateFile2"))(belowGame(path).c_str(), access, share, disp, params);
+    return reinterpret_cast<decltype(&CreateFile2)>(real("CreateFile2"))(mapped(path).c_str(), access, share, disp, params);
 }
 
 // A read of the layer's own, straight through Windows' CreateFileW while it holds the lock its CreateFileW takes too.

@@ -126,6 +126,11 @@ If that isn't the rebuilt file, or there is no such hook, the loader opens it wi
 `so it is opened through Windows' own function`. Only when that fails too does the game get its own file. This is checked
 with a stand-in (`harness.exe --onlyg` and `--own`). It hasn't been tried in the game yet.
 
+A layer with a drive of its own may do worse than refuse: it turns a path it doesn't know into one in its game folder and
+opens the game's own file there, with no error. So the loader compares the file it gets with the rebuilt one (volume and
+file index). If it's another one, the same two ways are tried, and the log says `the layer opens another file by that path`.
+If Windows can't say, the file counts as the rebuilt one. This is checked with a stand-in too (`--byname`), not in the game.
+
 An `.rpf` that is empty or starts with zeros, as a copy that stopped leaves, isn't used at all, and the log says so.
 
 ## Loose files
@@ -158,8 +163,10 @@ Loose files don't need the signature switch, because they're read from disk and 
 stays on unless a rebuilt archive or a loose `.rpf` needs it. The game's paths are 255 bytes at most, so a file whose
 full path is longer is left out and logged. That goes for the streamed files below too.
 
-Under VODKA, loose files don't work from a real drive G: yet, apart from whole files in `loose\<mod>\g\`. Keep the mods
-folder on another drive. This limit is from the code, it hasn't been tried in the game.
+A loose file is opened by its own path in the mods folder. A layer that takes the game's paths only refuses that, and VODKA
+looks for one on a real drive G: in the game folder. Then the loader opens it with Windows' own function, and the log says
+so (`so it is opened through Windows' own function`). This is checked with stand-ins (`--mapped-onlyg` and `--vodka`). It
+hasn't been tried in the game, so the mods folder is safer on another drive than G: there.
 
 Checked without the game in `test\` (`HARNESS_LOOSE=files`, `archive`, `rescan`, `stream` and `startup`). `harness.exe --title <folder>
 <game_scarlett_master.exe>` checks the patterns against the real 1.0.2.1 title. It maps a copy with nothing in it
@@ -358,8 +365,8 @@ larp-more-better 0.8.1 maps the title first too, and its DirectStorage opens the
 `CreateFileW` and not the one the title imports. With the title's hook alone it read the original archive at the
 rebuilt one's offsets: a zlib chunk failed and the title stopped on an assertion. 0.9.1 does the same with the title as
 its own exe, and v0.2.8 didn't cover that. So where the title is there before the mods, Windows' `CreateFileW`
-(kernelbase) is hooked too when there are rebuilt or patched files. It redirects the same paths and follows the handles
-of patched files. Only a path below the game folder counts, so a store of the same name in a pack, or an archive of the
+(kernelbase) is hooked too when there are rebuilt or patched files, and so is its `CreateFile2`, which doesn't go through
+the first one. Both redirect the same paths and follow the handles of patched files. Only a path below the game folder counts, so a store of the same name in a pack, or an archive of the
 same name in another folder, is opened itself. The title's exe doesn't always say which folder that is: 0.9.1 keeps its
 exe in one folder and opens the archives from another. So the loader opens `G:\common.rpf` and `G:\appdata0.rpf` through
 the layer's own `CreateFileW` and looks at which folder they come from. Both have to come from the same one, and the
@@ -368,14 +375,16 @@ folder of the title's `.exe` on the command line counts, and with none there, op
 path are left alone. VODKA Continued's Native renderer also runs the title as its own exe from a folder of its own, but
 there the title's `CreateFileW` is Windows' own, so there's no layer to ask. The folder is then taken from the first
 `appdata0.rpf` or `common.rpf` the game opens, if that folder has both and isn't in the mods folder. The log says `the
-game opens its files from`. When the exe's own folder has both, that folder counts and nothing is taken from the opens.
+game opens its files from`. When the exe's own folder has both, that folder counts and nothing is taken from the opens. The title's `CreateFileW` is
+Windows' own when its import is kernelbase's or kernel32's, and a game folder on a drive Windows knows by another letter
+works the same way.
 
 An open that comes through the Windows hook is named `open (Windows)` in the log. For a path that isn't the game
 folder's, the log says `left alone`, for the first 20. `harness.exe --mapped` checks both. Under Coroq 1.5.1 the rebuilt
 archive was opened through the title's `CreateFileW` only, so this hook redirected nothing there.
 
-With no layer to ask there is only the title's own hook, so the log has neither of those two lines. A redirected open is
-`open` with `->` below it, and any other is `open` alone. Two limits there: what the game opens by a full path before the
+With no layer to ask, a redirected open is `open` with `->` below it, and any other is `open` alone. Where the import is
+kernelbase's there is only the title's own hook, so the log has neither of those two lines. Two limits there: what the game opens by a full path before the
 first `appdata0.rpf` or `common.rpf` is its own file, and the `patch` files aren't used (`the game folder isn't known`).
 
 The hook doesn't go on the entry point's own bytes. The title's entry point is MSVC's `mainCRTStartup`: `sub rsp,28h`,
@@ -550,7 +559,12 @@ DLL named `victory-image-test.dll`. What it checks:
   `common.rpf` and an archive only the mods folder has have to read the rebuilt copies, opened with Windows' own function.
   One that is deleted while the game runs has to read the game's own, and only then may the log say so. `--own` has the
   same layer with Windows' `CreateFileW` hooked, where the layer has to be asked for the game's path first, and one that
-  looks at the rebuilt file but gives the game's own, which has to be noticed
+  looks at the rebuilt file but gives the game's own, which has to be noticed. It also has opens by Windows' `CreateFile2`,
+  a title that imports kernel32's `CreateFileW`, and a drive letter made for the game folder
+- with `--byname`, that layer turns any path into one in its game folder instead, so it opens the game's own `common.rpf` for
+  the rebuilt one's path. The rebuilt copy has to be read, and the log has to say that another file came back
+- with `--mapped-onlyg`, `--mapped` runs with the layer that takes `G:\` paths and no others. The loose file has to
+  be read there too
 - with `--badexe`, a copy of the stand-in with its `e_lfanew` far past the file's end is the `.exe` on the command
   line: the loader has to hook nothing and say so, and the title has to read its own `common.rpf`. v0.2.3 crashes
   here

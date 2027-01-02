@@ -38,6 +38,8 @@ jobs:
           $o = & "$d\harness.exe" --vodka $d; $o; if ($LASTEXITCODE -or "$o" -notlike 'PASS*') { exit 1 }
           # a layer whose CreateFileW takes the game's paths only
           & "$d\harness.exe" --onlyg $d; if ($LASTEXITCODE) { exit 1 }
+          # one that turns any path into one of the game's
+          & "$d\harness.exe" --byname $d; if ($LASTEXITCODE) { exit 1 }
           # a damaged .exe on the command line: nothing hooked, no fault
           & "$d\harness.exe" --badexe $d "$d\game\bad.exe"; if ($LASTEXITCODE) { exit 1 }
           # patched ranges of the game's own files
@@ -50,5 +52,6 @@ jobs:
           & "$d\harness.exe" --twice $d; if ($LASTEXITCODE) { exit 1 }
           # the title mapped and bound before the loader is loaded, with other threads running
           & "$d\harness.exe" --mapped $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
+          & "$d\harness.exe" --mapped-onlyg $d "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
           # the title as the process's own executable
           & "$d\harness.exe" --own $d; if ($LASTEXITCODE) { exit 1 }
