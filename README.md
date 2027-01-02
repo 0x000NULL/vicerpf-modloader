@@ -390,7 +390,8 @@ that was opened that way although a mod has one for it, with the module that ope
 game's own file, and a mod has one for it`). With `VICERPF_MODS_WINDOWS=on` those opens get the rebuilt files, as they do
 where the title is there first. Without the setting nothing is hooked there. Three limits: only opens after the title's
 start-up are seen, only the first 50 paths are logged, and a launcher that calls `NtCreateFile` itself isn't seen.
-`harness.exe --windows` checks all three with a stand-in. It hasn't been tried in the game yet.
+`harness.exe --windows` checks the setting left out, `log` and `on` with a stand-in. It hasn't been tried in the game
+yet.
 
 With no layer to ask, a redirected open is `open` with `->` below it, and any other is `open` alone. Where the import is
 kernelbase's there is only the title's own hook, so the log has neither of those two lines. Two limits there: what the game opens by a full path before the
